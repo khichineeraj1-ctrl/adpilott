@@ -1,26 +1,59 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-app), system-ui, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+/* `static` keeps every token available as a CSS variable, including ones only
+   referenced from SVG attributes and inline styles. */
+@theme static {
+  --color-page: #f8f9fa;
+  --color-surface: #ffffff;
+  --color-line: #e3e5e8;
+  --color-line-strong: #d2d5da;
+  --color-ink: #1f2328;
+  --color-ink-2: #5a6169;
+  --color-ink-3: #868d96;
+  --color-brand: #1a73e8;
+  --color-brand-soft: #e8f0fe;
+
+  /* Status colours: reserved for state, never used for chart series. */
+  --color-good: #18794e;
+  --color-good-soft: #e6f4ea;
+  --color-warn: #a15c00;
+  --color-warn-soft: #fef3d6;
+  --color-bad: #c5221f;
+  --color-bad-soft: #fce8e6;
+
+  /* Chart series: fixed per platform everywhere in the app. */
+  --color-google: #1a73e8;
+  --color-meta: #e8710a;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-page);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+}
+
+h1,
+h2,
+h3 {
+  letter-spacing: -0.01em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
 }

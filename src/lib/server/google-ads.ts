@@ -1,0 +1,724 @@
+import { HISTORY_DAYS, type Dataset } from "../data";
+import { canApply } from "../apply";
+import { buildRecommendations } from "../recommendations";
+import type { Campaign, Change, ChangeOp, Client, DayMetrics, Entities, Objective, Signals } from "../types";
+import { canSee, getTeam, getUser, getUsers, isOnTeam, roleOf, updateUser, upsertUser, type Viewer } from "./auth";
+import { readJson, removeJson, writeJson } from "./storage";
+
+/**
+ * Google Ads connector: OAuth sign-in, account discovery under a manager
+ * account, and a sync that maps Google Ads API reports onto the app's own
+ * Campaign model. Uses the REST interface directly, so there is no SDK to
+ * keep in step with API versions.
+ */
+
+// Google retires each major version about a year after release, so this is
+// configurable. v26 was current when this was written (Dec 2026).
+const API_VERSION = process.env.GOOGLE_ADS_API_VERSION ?? "v26";
+const API = `https://googleads.googleapis.com/${API_VERSION}`;
+const ADS_SCOPE = "https://www.googleapis.com/auth/adwords";
+// One consent covers both: who the person is, and access to their Google Ads accounts.
+const SCOPE = `openid email profile ${ADS_SCOPE}`;
+
+const syncFile = (userId: string) => `sync-${userId}`;
+const CHANGE_LOG = "change-log";
+
+export interface GoogleAccount {
+  id: string;
+  name: string;
+  currency: string;
+  /** The manager account to send as login-customer-id, or the account itself. */
+  loginCustomerId: string;
+}
+
+// --- Configuration -------------------------------------------------------
+
+const ENV = {
+  clientId: "GOOGLE_ADS_CLIENT_ID",
+  clientSecret: "GOOGLE_ADS_CLIENT_SECRET",
+  developerToken: "GOOGLE_ADS_DEVELOPER_TOKEN",
+} as const;
+
+export function missingEnv(): string[] {
+  return Object.values(ENV).filter((name) => !process.env[name]);
+}
+
+function config() {
+  const missing = missingEnv();
+  if (missing.length) throw new Error(`Missing environment variables: ${missing.join(", ")}`);
+  return {
+    clientId: process.env[ENV.clientId]!,
+    clientSecret: process.env[ENV.clientSecret]!,
+    developerToken: process.env[ENV.developerToken]!,
+    loginCustomerId: process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID?.replace(/-/g, ""),
+  };
+}
+
+export function redirectUri() {
+  return `${process.env.APP_URL ?? "http://localhost:3000"}/api/google/callback`;
+}
+
+// --- OAuth ---------------------------------------------------------------
+
+/** `team`: sign in only, for staff. No Google Ads access is requested. */
+export function authUrl(state: string, team = false) {
+  const params = new URLSearchParams({
+    client_id: config().clientId,
+    redirect_uri: redirectUri(),
+    response_type: "code",
+    scope: team ? "openid email profile" : SCOPE,
+    access_type: "offline", // ask for a refresh token
+    prompt: "consent", // Google only returns one when consent is shown
+    state,
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
+}
+
+async function tokenRequest(body: Record<string, string>) {
+  const { clientId, clientSecret } = config();
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, ...body }),
+  });
+  const json = await res.json();
+  if (!res.ok) throw new Error(`Google sign-in failed: ${json.error_description ?? json.error ?? res.status}`);
+  return json as { access_token: string; refresh_token?: string; scope?: string };
+}
+
+/** True once the platform's own Google credentials are set; until then the app runs as an open demo. */
+export const authEnabled = () => missingEnv().length === 0;
+
+/**
+ * Finish sign-in: swap the one-time code for tokens, read who signed in, and
+ * create or update their user record. Returns the user to start a session for.
+ */
+export async function completeSignIn(code: string, team = false) {
+  const token = await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri() });
+  if (team) {
+    // Staff sign-in: identity only, and only for people an admin has added.
+    const res = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${token.access_token}` } });
+    const profile = (await res.json().catch(() => ({}))) as { email?: string; name?: string };
+    if (!res.ok || !profile.email) throw new Error("Could not read your Google profile.");
+    if (!(await isOnTeam(profile.email))) throw new Error(`${profile.email} is not on the team. Ask an admin to add you in the Admin panel.`);
+    return upsertUser({ email: profile.email, name: profile.name });
+  }
+  if (!token.scope?.includes(ADS_SCOPE)) {
+    throw new Error("Google Ads access was not granted. Sign in again and tick the Google Ads permission.");
+  }
+  const res = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${token.access_token}` } });
+  const profile = (await res.json().catch(() => ({}))) as { email?: string; name?: string };
+  if (!res.ok || !profile.email) throw new Error("Could not read your Google profile.");
+  const user = await upsertUser({ email: profile.email, name: profile.name, refreshToken: token.refresh_token });
+  if (!user.refreshToken) {
+    throw new Error("Google did not return long-term access. Remove this app under your Google account's third-party access, then sign in again.");
+  }
+  return user;
+}
+
+/** Forget this person's Google access and the data pulled with it. Does not revoke the grant at Google. */
+export async function disconnect(userId: string) {
+  await removeJson(syncFile(userId));
+  await updateUser(userId, { refreshToken: undefined, lastSyncedAt: undefined });
+}
+
+async function accessToken(userId: string) {
+  const user = await getUser(userId);
+  if (!user?.refreshToken) throw new Error("This Google account is no longer connected. The account owner needs to sign in again.");
+  return (await tokenRequest({ grant_type: "refresh_token", refresh_token: user.refreshToken })).access_token;
+}
+
+// --- API calls -----------------------------------------------------------
+
+type Row = Record<string, Record<string, unknown> | undefined>;
+
+async function apiError(res: Response) {
+  const text = await res.text();
+  try {
+    const body = JSON.parse(text);
+    const first = Array.isArray(body) ? body[0] : body;
+    const detail = first?.error?.details?.[0]?.errors?.[0]?.message;
+    return new Error(detail ?? first?.error?.message ?? `Google Ads API error ${res.status}`);
+  } catch {
+    return new Error(`Google Ads API error ${res.status}`);
+  }
+}
+
+function headers(token: string, loginCustomerId?: string) {
+  return {
+    Authorization: `Bearer ${token}`,
+    "developer-token": config().developerToken,
+    "Content-Type": "application/json",
+    ...(loginCustomerId ? { "login-customer-id": loginCustomerId } : {}),
+  };
+}
+
+/** Run a GAQL query and return every row. */
+async function query(token: string, customerId: string, loginCustomerId: string, gaql: string): Promise<Row[]> {
+  const res = await fetch(`${API}/customers/${customerId}/googleAds:searchStream`, {
+    method: "POST",
+    headers: headers(token, loginCustomerId),
+    body: JSON.stringify({ query: gaql }),
+  });
+  if (!res.ok) throw await apiError(res);
+  const chunks = (await res.json()) as { results?: Row[] }[];
+  return chunks.flatMap((c) => c.results ?? []);
+}
+
+/** Every non-manager account the signed-in user can reach, directly or through a manager account. */
+export async function listAccounts(userId: string): Promise<{ accounts: GoogleAccount[]; warnings: string[] }> {
+  const token = await accessToken(userId);
+  let roots: string[];
+  const configured = config().loginCustomerId;
+  if (configured) {
+    roots = [configured];
+  } else {
+    const res = await fetch(`${API}/customers:listAccessibleCustomers`, { headers: headers(token) });
+    if (!res.ok) throw await apiError(res);
+    const json = (await res.json()) as { resourceNames?: string[] };
+    roots = (json.resourceNames ?? []).map((r) => r.split("/")[1]);
+  }
+
+  const found = new Map<string, GoogleAccount>();
+  const warnings: string[] = [];
+  for (const root of roots) {
+    try {
+      const rows = await query(
+        token,
+        root,
+        root,
+        `SELECT customer_client.id, customer_client.descriptive_name, customer_client.manager,
+                customer_client.currency_code
+         FROM customer_client
+         WHERE customer_client.level <= 1 AND customer_client.status = 'ENABLED'`,
+      );
+      for (const row of rows) {
+        const c = row.customerClient ?? {};
+        if (c.manager) continue;
+        const id = String(c.id);
+        if (!found.has(id)) {
+          found.set(id, {
+            id,
+            name: (c.descriptiveName as string) || `Account ${id}`,
+            currency: (c.currencyCode as string) ?? "",
+            loginCustomerId: root,
+          });
+        }
+      }
+    } catch (e) {
+      warnings.push(`Account ${root}: ${(e as Error).message}`);
+    }
+  }
+  return { accounts: [...found.values()].sort((a, b) => a.name.localeCompare(b.name)), warnings };
+}
+
+// --- Mapping reports onto the app's model --------------------------------
+
+const CHANNEL: Record<string, string> = {
+  SEARCH: "Search",
+  PERFORMANCE_MAX: "Performance Max",
+  SHOPPING: "Shopping",
+  DISPLAY: "Display",
+  VIDEO: "Video",
+  DEMAND_GEN: "Demand Gen",
+  MULTI_CHANNEL: "App",
+  LOCAL: "Local",
+  SMART: "Smart",
+};
+
+const num = (v: unknown) => (v === undefined || v === null ? 0 : Number(v));
+const micros = (v: unknown) => num(v) / 1_000_000;
+const title = (s: string) => s.toLowerCase().replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+
+function isoDaysAgo(n: number) {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+}
+
+function bidStrategy(type: string, hasTarget: boolean) {
+  switch (type) {
+    case "MAXIMIZE_CONVERSION_VALUE": return hasTarget ? "Maximise conversion value (tROAS)" : "Maximise conversion value";
+    case "MAXIMIZE_CONVERSIONS": return hasTarget ? "Maximise conversions (tCPA)" : "Maximise conversions";
+    case "TARGET_ROAS": return "Target ROAS";
+    case "TARGET_CPA": return "Target CPA";
+    case "TARGET_IMPRESSION_SHARE": return "Target impression share";
+    case "TARGET_SPEND": return "Maximise clicks";
+    case "MANUAL_CPC": return "Manual CPC";
+    case "TARGET_CPM": return "Target CPM";
+    default: return title(type || "Unknown");
+  }
+}
+
+/**
+ * Google Ads has no "objective" field that maps cleanly to how marketers
+ * think, so it is inferred from how the campaign is bought and what it
+ * produces. Worth making editable per campaign later.
+ */
+function inferObjective(channel: string, bidType: string, target: Campaign["target"], conv30: number, value30: number): Objective {
+  if (bidType === "TARGET_CPM" || bidType === "MANUAL_CPM" || bidType === "MANUAL_CPV") return "awareness";
+  if (target?.kind === "roas" || (value30 > 0 && conv30 > 0 && value30 / conv30 > 1.5)) return "sales";
+  if (target?.kind === "cpa" || conv30 > 0) return "leads";
+  if (channel === "VIDEO") return "awareness";
+  return "traffic";
+}
+
+export interface Reports {
+  /** One row per campaign per day. */
+  daily: Row[];
+  /** One row per campaign: impression share over the last 30 days. */
+  impressionShare: Row[];
+  /** Search terms over the last 30 days. */
+  searchTerms: Row[];
+  /** Keywords with quality score over the last 30 days. */
+  keywords: Row[];
+}
+
+/** Pure mapping from raw API rows to the app's model. Kept separate from the network calls so it can be tested. */
+export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: string, ownerId = ""): { client: Client; campaigns: Campaign[] } {
+  const clientId = `g-${account.id}`;
+  const dates: string[] = [];
+  const end = new Date(lastDay + "T00:00:00Z");
+  for (let i = HISTORY_DAYS - 1; i >= 0; i--) {
+    const d = new Date(end);
+    d.setUTCDate(d.getUTCDate() - i);
+    dates.push(d.toISOString().slice(0, 10));
+  }
+  const index = new Map(dates.map((d, i) => [d, i]));
+  const blank = (): DayMetrics[] => dates.map((date) => ({ date, spend: 0, impressions: 0, clicks: 0, conversions: 0, revenue: 0 }));
+
+  const byId = new Map<string, { meta: Row; daily: DayMetrics[] }>();
+  for (const row of reports.daily) {
+    const id = String(row.campaign?.id);
+    if (!byId.has(id)) byId.set(id, { meta: row, daily: blank() });
+    const i = index.get(String(row.segments?.date));
+    if (i === undefined) continue;
+    const m = row.metrics ?? {};
+    const day = byId.get(id)!.daily[i];
+    day.spend += micros(m.costMicros);
+    day.impressions += num(m.impressions);
+    day.clicks += num(m.clicks);
+    day.conversions += num(m.conversions);
+    day.revenue += num(m.conversionsValue);
+  }
+
+  const signals = new Map<string, Signals>();
+  const sig = (id: string) => signals.get(id) ?? signals.set(id, {}).get(id)!;
+  const pctOf = (v: unknown) => (v === undefined ? undefined : Math.round(num(v) * 100));
+
+  for (const row of reports.impressionShare) {
+    const s = sig(String(row.campaign?.id));
+    s.lostIsBudget = pctOf(row.metrics?.searchBudgetLostImpressionShare);
+    s.lostIsRank = pctOf(row.metrics?.searchRankLostImpressionShare);
+  }
+
+  const entities = new Map<string, Entities>();
+  const ent = (id: string) => entities.get(id) ?? entities.set(id, {}).get(id)!;
+
+  // Search terms arrive per ad group; add them up per campaign, then keep the
+  // costliest ones that never converted so recommendations can name them.
+  const byTerm = new Map<string, Map<string, { cost: number; clicks: number; conversions: number }>>();
+  for (const row of reports.searchTerms) {
+    const id = String(row.campaign?.id);
+    const term = String(row.searchTermView?.searchTerm ?? "");
+    const terms = byTerm.get(id) ?? byTerm.set(id, new Map()).get(id)!;
+    const t = terms.get(term) ?? terms.set(term, { cost: 0, clicks: 0, conversions: 0 }).get(term)!;
+    t.cost += micros(row.metrics?.costMicros);
+    t.clicks += num(row.metrics?.clicks);
+    t.conversions += num(row.metrics?.conversions);
+  }
+  for (const [id, terms] of byTerm) {
+    const all = [...terms].map(([term, t]) => ({ term, ...t }));
+    const cost = all.reduce((a, t) => a + t.cost, 0);
+    const wasted = all.filter((t) => t.conversions === 0);
+    if (cost > 0) sig(id).wastedSearchPct = Math.round((wasted.reduce((a, t) => a + t.cost, 0) / cost) * 100);
+    ent(id).searchTerms = wasted
+      .filter((t) => t.term)
+      .sort((a, b) => b.cost - a.cost)
+      .slice(0, 30)
+      .map((t) => ({ ...t, cost: Math.round(t.cost) }));
+  }
+
+  // Spend-weighted quality score.
+  const quality = new Map<string, { cost: number; weighted: number }>();
+  for (const row of reports.keywords) {
+    const qs = num((row.adGroupCriterion?.qualityInfo as Record<string, unknown> | undefined)?.qualityScore);
+    const cost = micros(row.metrics?.costMicros);
+    if (!qs || !cost) continue;
+    const id = String(row.campaign?.id);
+    const q = quality.get(id) ?? quality.set(id, { cost: 0, weighted: 0 }).get(id)!;
+    q.cost += cost;
+    q.weighted += qs * cost;
+    if (qs <= 5) {
+      const kw = (row.adGroupCriterion?.keyword ?? {}) as Record<string, unknown>;
+      (ent(id).keywords ??= []).push({
+        text: String(kw.text ?? ""),
+        match: title(String(kw.matchType ?? "")),
+        qualityScore: qs,
+        cost: Math.round(cost),
+        conversions: Math.round(num(row.metrics?.conversions) * 10) / 10,
+        resource: row.adGroupCriterion?.resourceName as string | undefined,
+      });
+    }
+  }
+  for (const e of entities.values()) e.keywords = e.keywords?.sort((a, b) => b.cost - a.cost).slice(0, 20);
+  for (const [id, q] of quality) sig(id).qualityScore = Math.round((q.weighted / q.cost) * 10) / 10;
+
+  const campaigns: Campaign[] = [];
+  for (const [id, { meta, daily }] of byId) {
+    const c = meta.campaign ?? {};
+    const channel = String(c.advertisingChannelType ?? "");
+    const bidType = String(c.biddingStrategyType ?? "");
+    const nested = (key: string, field: string) => num((c[key] as Record<string, unknown> | undefined)?.[field]);
+    const targetRoas = nested("maximizeConversionValue", "targetRoas") || nested("targetRoas", "targetRoas");
+    const targetCpa = micros(nested("maximizeConversions", "targetCpaMicros") || nested("targetCpa", "targetCpaMicros"));
+    const target: Campaign["target"] = targetRoas ? { kind: "roas", value: targetRoas } : targetCpa ? { kind: "cpa", value: targetCpa } : undefined;
+    // The target can only be edited on the campaign when it is not a shared portfolio strategy.
+    const targetField = c.biddingStrategy
+      ? undefined
+      : nested("maximizeConversionValue", "targetRoas") ? "maximize_conversion_value.target_roas"
+      : nested("targetRoas", "targetRoas") ? "target_roas.target_roas"
+      : nested("maximizeConversions", "targetCpaMicros") ? "maximize_conversions.target_cpa_micros"
+      : nested("targetCpa", "targetCpaMicros") ? "target_cpa.target_cpa_micros"
+      : undefined;
+
+    const last30 = daily.slice(-30);
+    const conv30 = last30.reduce((s, d) => s + d.conversions, 0);
+    const value30 = last30.reduce((s, d) => s + d.revenue, 0);
+    const s = signals.get(id) ?? {};
+
+    for (const d of daily) {
+      d.spend = Math.round(d.spend * 100) / 100;
+      d.conversions = Math.round(d.conversions * 10) / 10;
+      d.revenue = Math.round(d.revenue);
+    }
+    campaigns.push({
+      id: `${clientId}-${id}`,
+      clientId,
+      name: String(c.name ?? id),
+      platform: "google",
+      channel: CHANNEL[channel] ?? title(channel),
+      objective: inferObjective(channel, bidType, target, conv30, value30),
+      status: (s.lostIsBudget ?? 0) >= 15 ? "Limited by budget" : "Active",
+      dailyBudget: micros(meta.campaignBudget?.amountMicros),
+      bidStrategy: bidStrategy(bidType, Boolean(target)),
+      target,
+      daily,
+      signals: s,
+      entities: entities.get(id),
+      google: {
+        ownerId,
+        customerId: account.id,
+        loginCustomerId: account.loginCustomerId,
+        campaign: String(c.resourceName ?? `customers/${account.id}/campaigns/${id}`),
+        budget: meta.campaignBudget?.explicitlyShared ? undefined : (c.campaignBudget as string | undefined),
+        targetField,
+      },
+    });
+  }
+
+  // Describe the account from what it runs, until the user sets these by hand.
+  const spendBy = (o: Objective) => campaigns.filter((c) => c.objective === o).reduce((sum, c) => sum + c.daily.slice(-30).reduce((a, d) => a + d.spend, 0), 0);
+  const monthlyBudget = Math.round(campaigns.reduce((sum, c) => sum + c.dailyBudget, 0) * 30.4);
+  const client: Client = {
+    id: clientId,
+    name: account.name,
+    industry: `Google Ads · ${account.id.replace(/(\d{3})(\d{3})(\d{4})/, "$1-$2-$3")}`,
+    tier: monthlyBudget >= 2_000_000 ? "Enterprise" : monthlyBudget >= 500_000 ? "Mid-market" : "Small business",
+    monthlyBudget,
+    northStar: spendBy("leads") > spendBy("sales") ? "leads" : "sales",
+  };
+  return { client, campaigns };
+}
+
+// --- Sync ----------------------------------------------------------------
+
+async function fetchReports(token: string, account: GoogleAccount, from: string, to: string): Promise<Reports> {
+  const q = (gaql: string) => query(token, account.id, account.loginCustomerId, gaql);
+  // The secondary reports only enrich recommendations; an account that lacks
+  // one (no search campaigns, say) should still sync.
+  const optional = (gaql: string) => q(gaql).catch(() => [] as Row[]);
+
+  const [daily, impressionShare, searchTerms, keywords] = await Promise.all([
+    q(`SELECT campaign.id, campaign.name, campaign.resource_name, campaign.campaign_budget, campaign.bidding_strategy,
+              campaign.advertising_channel_type, campaign.bidding_strategy_type,
+              campaign.maximize_conversion_value.target_roas, campaign.target_roas.target_roas,
+              campaign.maximize_conversions.target_cpa_micros, campaign.target_cpa.target_cpa_micros,
+              campaign_budget.amount_micros, campaign_budget.explicitly_shared, segments.date,
+              metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value
+       FROM campaign
+       WHERE campaign.status = 'ENABLED' AND segments.date BETWEEN '${from}' AND '${to}'`),
+    optional(`SELECT campaign.id, metrics.search_budget_lost_impression_share, metrics.search_rank_lost_impression_share
+              FROM campaign
+              WHERE campaign.status = 'ENABLED' AND campaign.advertising_channel_type = 'SEARCH'
+                AND segments.date DURING LAST_30_DAYS`),
+    optional(`SELECT campaign.id, search_term_view.search_term, metrics.cost_micros, metrics.clicks, metrics.conversions
+              FROM search_term_view
+              WHERE segments.date DURING LAST_30_DAYS AND metrics.cost_micros > 0`),
+    optional(`SELECT campaign.id, ad_group_criterion.resource_name, ad_group_criterion.keyword.text,
+                     ad_group_criterion.keyword.match_type, ad_group_criterion.quality_info.quality_score,
+                     metrics.cost_micros, metrics.conversions
+              FROM keyword_view
+              WHERE segments.date DURING LAST_30_DAYS AND metrics.cost_micros > 0`),
+  ]);
+  return { daily, impressionShare, searchTerms, keywords };
+}
+
+const MAX_ACCOUNTS = 25;
+
+/** Pull accounts for one user and save them as that user's data. `ids: "all"` takes every account the login can reach. */
+export async function syncAccounts(userId: string, ids: string[] | "all") {
+  const token = await accessToken(userId);
+  const { accounts } = await listAccounts(userId);
+  const chosen = (ids === "all" ? accounts : accounts.filter((a) => ids.includes(a.id))).slice(0, MAX_ACCOUNTS);
+  if (!chosen.length) throw new Error(ids === "all" ? "This Google login has no active Google Ads accounts." : "None of the selected accounts are available to this Google login.");
+
+  const lastDay = isoDaysAgo(1); // yesterday: today's numbers are still incomplete
+  const from = isoDaysAgo(HISTORY_DAYS);
+  const clients: Client[] = [];
+  const campaigns: Campaign[] = [];
+  const failed: string[] = [];
+
+  for (const account of chosen) {
+    try {
+      const mapped = mapAccount(account, await fetchReports(token, account, from, lastDay), lastDay, userId);
+      if (mapped.campaigns.length) {
+        clients.push(mapped.client);
+        campaigns.push(...mapped.campaigns);
+      } else {
+        failed.push(`${account.name}: no enabled campaigns in the last ${HISTORY_DAYS} days`);
+      }
+    } catch (e) {
+      failed.push(`${account.name}: ${(e as Error).message}`);
+    }
+  }
+
+  if (clients.length) {
+    const syncedAt = new Date().toISOString();
+    await writeJson(syncFile(userId), { source: "live", clients, campaigns, syncedAt } satisfies Dataset);
+    await updateUser(userId, { lastSyncedAt: syncedAt });
+  }
+  return { synced: clients.length, campaigns: campaigns.length, failed };
+}
+
+/** What one user's own Google login brought in. */
+export async function userDataset(userId: string) {
+  const ds = await readJson<Dataset>(syncFile(userId));
+  return ds?.clients.length ? ds : null;
+}
+
+/**
+ * The data a viewer is allowed to see: a client's own accounts, a manager's
+ * assigned clients, or for an admin every client's accounts combined. An account reachable through two logins
+ * appears once, under whichever was found first.
+ */
+export async function datasetFor(viewer: Viewer): Promise<Dataset | null> {
+  if (viewer.role === "client") return userDataset(viewer.id);
+  const merged: Dataset = { source: "live", clients: [], campaigns: [] };
+  for (const user of await getUsers()) {
+    if (!canSee(viewer, user.id)) continue;
+    const ds = await userDataset(user.id);
+    if (!ds) continue;
+    for (const client of ds.clients) {
+      if (merged.clients.some((c) => c.id === client.id)) continue;
+      merged.clients.push(client);
+      merged.campaigns.push(...ds.campaigns.filter((c) => c.clientId === client.id));
+    }
+    if (!merged.syncedAt || (ds.syncedAt && ds.syncedAt > merged.syncedAt)) merged.syncedAt = ds.syncedAt;
+  }
+  return merged.clients.length ? merged : null;
+}
+
+/** For the admin: everyone who has signed up, and what they brought in. */
+export async function listSignups() {
+  const [users, team] = await Promise.all([getUsers(), getTeam()]);
+  return Promise.all(
+    users.map(async (u) => {
+      const ds = await userDataset(u.id);
+      return {
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        role: roleOf(u, users, team),
+        plan: u.plan ?? null,
+        paymentMethod: u.paymentMethod ?? null,
+        paymentStatus: u.paymentStatus ?? null,
+        campaigns: ds?.campaigns ?? [],
+        joinedAt: u.createdAt,
+        syncedAt: u.lastSyncedAt ?? null,
+        connected: Boolean(u.refreshToken),
+        accounts: ds?.clients.map((c) => c.name) ?? [],
+      };
+    }),
+  );
+}
+
+// --- Applying changes ----------------------------------------------------
+
+type GoogleRef = NonNullable<Campaign["google"]>;
+
+async function mutate(token: string, ref: GoogleRef, service: string, operation: unknown, validateOnly: boolean) {
+  const res = await fetch(`${API}/customers/${ref.customerId}/${service}:mutate`, {
+    method: "POST",
+    headers: headers(token, ref.loginCustomerId),
+    body: JSON.stringify({ operations: [operation], validateOnly }),
+  });
+  if (!res.ok) throw await apiError(res);
+}
+
+const camel = (s: string) => s.replace(/_(\w)/g, (_, ch: string) => ch.toUpperCase());
+
+/** Translate one change into the API call that makes it, refusing values that look like a mistake. */
+function toMutation(op: ChangeOp, campaign: Campaign): { service: string; operation: unknown } {
+  const ref = campaign.google!;
+  switch (op.type) {
+    case "budget": {
+      if (!(op.amount > 0) || (campaign.dailyBudget > 0 && op.amount > campaign.dailyBudget * 2)) {
+        throw new Error("Refused: the new budget is zero or more than double the current one.");
+      }
+      const amountMicros = String(Math.round(op.amount * 100) * 10_000);
+      return { service: "campaignBudgets", operation: { update: { resourceName: ref.budget, amountMicros }, updateMask: "amount_micros" } };
+    }
+    case "target": {
+      if (!(op.value > 0)) throw new Error("Refused: the new target is not a positive number.");
+      const [group, field] = ref.targetField!.split(".");
+      const value = op.kind === "roas" ? op.value : String(Math.round(op.value * 100) * 10_000);
+      return {
+        service: "campaigns",
+        operation: { update: { resourceName: ref.campaign, [camel(group)]: { [camel(field)]: value } }, updateMask: ref.targetField },
+      };
+    }
+    case "negative":
+      return {
+        service: "campaignCriteria",
+        operation: { create: { campaign: ref.campaign, negative: true, keyword: { text: op.text, matchType: "PHRASE" } } },
+      };
+    case "pauseKeyword":
+      return { service: "adGroupCriteria", operation: { update: { resourceName: op.resource, status: "PAUSED" }, updateMask: "status" } };
+  }
+}
+
+/** Keep the stored data in step with what was just changed, so the app does not keep recommending it. */
+function reflect(op: ChangeOp, campaign: Campaign) {
+  if (op.type === "budget") campaign.dailyBudget = op.amount;
+  if (op.type === "target" && campaign.target) campaign.target.value = op.value;
+  if (op.type === "negative" && campaign.entities?.searchTerms) {
+    campaign.entities.searchTerms = campaign.entities.searchTerms.filter((t) => t.term !== op.text);
+  }
+  if (op.type === "pauseKeyword" && campaign.entities?.keywords) {
+    campaign.entities.keywords = campaign.entities.keywords.filter((k) => k.resource !== op.resource);
+  }
+}
+
+export interface ApplyResult {
+  index: number;
+  ok: boolean;
+  message?: string;
+}
+
+export interface LogEntry {
+  at: string;
+  /** Email of the person who applied the change. */
+  by: string;
+  /** The user whose Google account was changed; they can see this entry. */
+  ownerId: string;
+  clientId: string;
+  client: string;
+  campaign: string;
+  recommendation: string;
+  action: string;
+  item: string;
+  from?: string;
+  to?: string;
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Apply the chosen changes of one recommendation to Google Ads.
+ *
+ * Allowed for admins, and for clients on the Intelligence plan on their own accounts. The changes are recomputed here from synced data
+ * rather than taken from the browser, so a request can only ever apply what
+ * the app itself recommended. Each change is sent with the access granted by
+ * whoever owns the account, first as a `validateOnly` dry run; nothing is
+ * written unless all of them pass. Everything applied is logged, and the
+ * account owner can see that log.
+ */
+export async function applyRecommendation(viewer: Viewer, recId: string, indexes: number[]): Promise<{ results: ApplyResult[] }> {
+  // Admins act for any client and managers for their assigned ones (the dataset below is already limited to those). A client acts for themselves only on the plan where they run their own campaigns.
+  if (viewer.role === "client" && viewer.plan !== "self") throw new Error("On Campaign Assist, your account manager applies changes.");
+  const dataset = await datasetFor(viewer);
+  if (!dataset) throw new Error("No synced Google Ads data. Sync an account first.");
+  const rec = buildRecommendations(dataset).find((r) => r.id === recId);
+  if (!rec) throw new Error("This recommendation no longer applies. Refresh the page.");
+
+  const jobs: { index: number; change: Change; campaign: Campaign; service: string; operation: unknown }[] = [];
+  for (const index of [...new Set(indexes)]) {
+    const change = rec.changes[index];
+    const campaign = change?.op && dataset.campaigns.find((c) => c.id === change.op!.campaignId);
+    if (!change?.op || !campaign) throw new Error("One of the selected changes cannot be applied from here.");
+    const allowed = canApply(change, campaign);
+    if (!allowed.ok) throw new Error(`"${change.item}" cannot be applied from here: ${allowed.reason}.`);
+    jobs.push({ index, change, campaign, ...toMutation(change.op, campaign) });
+  }
+  if (!jobs.length) throw new Error("Nothing selected.");
+
+  // One access token per account owner involved.
+  const tokens = new Map<string, string>();
+  for (const job of jobs) {
+    const owner = job.campaign.google!.ownerId;
+    if (!tokens.has(owner)) tokens.set(owner, await accessToken(owner));
+  }
+  const tokenFor = (c: Campaign) => tokens.get(c.google!.ownerId)!;
+
+  for (const job of jobs) {
+    try {
+      await mutate(tokenFor(job.campaign), job.campaign.google!, job.service, job.operation, true);
+    } catch (e) {
+      throw new Error(`Google rejected "${job.change.action} ${job.change.item}": ${(e as Error).message} Nothing was changed.`);
+    }
+  }
+
+  const results: ApplyResult[] = [];
+  const log = (await readJson<LogEntry[]>(CHANGE_LOG)) ?? [];
+  const clientName = (id: string) => dataset.clients.find((c) => c.id === id)?.name ?? id;
+  for (const job of jobs) {
+    let ok = true;
+    let message: string | undefined;
+    try {
+      await mutate(tokenFor(job.campaign), job.campaign.google!, job.service, job.operation, false);
+      reflect(job.change.op!, job.campaign);
+    } catch (e) {
+      ok = false;
+      message = (e as Error).message;
+    }
+    results.push({ index: job.index, ok, message });
+    const { action, item, from, to } = job.change;
+    log.push({
+      at: new Date().toISOString(),
+      by: viewer.email,
+      ownerId: job.campaign.google!.ownerId,
+      clientId: job.campaign.clientId,
+      client: clientName(job.campaign.clientId),
+      campaign: job.campaign.name,
+      recommendation: rec.title,
+      action, item, from, to, ok, error: message,
+    });
+  }
+
+  // Write the updated campaigns back into each owner's stored data.
+  for (const owner of tokens.keys()) {
+    const own = await userDataset(owner);
+    if (!own) continue;
+    own.campaigns = own.campaigns.map((c) => jobs.find((j) => j.campaign.id === c.id)?.campaign ?? c);
+    await writeJson(syncFile(owner), own);
+  }
+  await writeJson(CHANGE_LOG, log);
+  return { results };
+}
+
+/** Applied changes the viewer may see: all of them for an admin, only their own accounts' for a client. */
+export async function activityFor(viewer: Viewer) {
+  const log = (await readJson<LogEntry[]>(CHANGE_LOG)) ?? [];
+  return log.filter((e) => canSee(viewer, e.ownerId)).reverse();
+}

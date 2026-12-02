@@ -1,0 +1,220 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { ArrowDown, ArrowUp, Search } from "lucide-react";
+import { change, dailySeries, formatMetric, metric, METRICS, money, OBJECTIVE_LABEL, PRIMARY_METRIC, targetIndex, totals } from "@/lib/metrics";
+import type { Campaign, Objective, Platform } from "@/lib/types";
+import { useOpenRecs, useWindow } from "./DataProvider";
+import { Delta, PlatformBadge, Sparkline } from "./ui";
+
+const STATUS_TONE: Record<Campaign["status"], string> = {
+  Active: "bg-good",
+  "Learning limited": "bg-warn",
+  "Limited by budget": "bg-warn",
+  "Limited by target": "bg-warn",
+};
+
+type SortKey = "name" | "budget" | "spend" | "target" | "actions";
+
+/**
+ * Campaign list with platform and objective filters, search and sortable
+ * columns. The platform filter and hovered row are owned by the page so the
+ * platform mix and the campaign map stay in step with the table.
+ */
+export function CampaignTable({
+  campaigns,
+  platform,
+  onPlatform,
+  hovered,
+  onHover,
+}: {
+  campaigns: Campaign[];
+  platform: Platform | "all";
+  onPlatform: (p: Platform | "all") => void;
+  hovered: string | null;
+  onHover: (id: string | null) => void;
+}) {
+  const { range, offset } = useWindow();
+  const open = useOpenRecs();
+  const [objective, setObjective] = useState<Objective | "all">("all");
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "spend", dir: -1 });
+
+  const objectives = [...new Set(campaigns.map((c) => c.objective))];
+  const rows = campaigns
+    .filter((c) => platform === "all" || c.platform === platform)
+    .filter((c) => objective === "all" || c.objective === objective)
+    .filter((c) => c.name.toLowerCase().includes(query.trim().toLowerCase()))
+    .map((c) => ({
+      c,
+      now: totals([c], range, offset),
+      before: totals([c], range, offset + range),
+      index: targetIndex([c], range, offset),
+      recs: open.filter((r) => r.campaignId === c.id),
+    }))
+    .sort((a, b) => {
+      const by: Record<SortKey, number> = {
+        name: a.c.name.localeCompare(b.c.name),
+        budget: a.c.dailyBudget - b.c.dailyBudget,
+        spend: a.now.spend - b.now.spend,
+        // Campaigns without a target sort as if exactly on it.
+        target: (a.index ?? 100) - (b.index ?? 100),
+        actions: a.recs.length - b.recs.length,
+      };
+      return by[sort.key] * sort.dir;
+    });
+
+  const firstDir: Record<SortKey, 1 | -1> = { name: 1, budget: -1, spend: -1, target: 1, actions: -1 };
+  const header = (key: SortKey, label: string, cls = "px-3 text-right") => {
+    const on = sort.key === key;
+    const Icon = sort.dir === 1 ? ArrowUp : ArrowDown;
+    return (
+      <th className={`py-2.5 font-medium ${cls}`} aria-sort={on ? (sort.dir === 1 ? "ascending" : "descending") : "none"}>
+        <button
+          onClick={() => setSort(on ? { key, dir: sort.dir === 1 ? -1 : 1 } : { key, dir: firstDir[key] })}
+          className={`inline-flex items-center gap-1 hover:text-ink ${on ? "text-ink" : ""}`}
+        >
+          {label}
+          <Icon size={12} className={on ? "opacity-100" : "opacity-0"} />
+        </button>
+      </th>
+    );
+  };
+
+  const chip = (active: boolean, label: string, onClick: () => void) => (
+    <button
+      key={label}
+      onClick={onClick}
+      aria-pressed={active}
+      className={`rounded-full border px-3 py-1 text-[13px] font-medium transition-colors ${
+        active ? "border-brand bg-brand-soft text-brand" : "border-line-strong text-ink-2 hover:bg-page"
+      }`}
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <section className="card overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
+        <h2 className="text-[15px] font-semibold">
+          Campaigns <span className="num font-normal text-ink-2">{rows.length}</span>
+        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          {chip(platform === "all", "All platforms", () => onPlatform("all"))}
+          {chip(platform === "google", "Google Ads", () => onPlatform("google"))}
+          {chip(platform === "meta", "Meta Ads", () => onPlatform("meta"))}
+          <span className="mx-1 h-5 w-px bg-line" />
+          {chip(objective === "all", "All objectives", () => setObjective("all"))}
+          {objectives.map((o) => chip(objective === o, OBJECTIVE_LABEL[o], () => setObjective(objective === o ? "all" : o)))}
+          <label className="relative ml-1">
+            <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Find a campaign"
+              aria-label="Find a campaign"
+              className="w-44 rounded-full border border-line-strong bg-surface py-1.5 pl-8 pr-3 text-[13px] placeholder:text-ink-3"
+            />
+          </label>
+        </div>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[960px] text-[13px]">
+          <thead>
+            <tr className="border-b border-line text-left text-[12px] text-ink-2">
+              {header("name", "Campaign", "pl-5 pr-3")}
+              <th className="px-3 py-2.5 font-medium">Objective</th>
+              {header("budget", "Budget")}
+              {header("spend", "Spend")}
+              <th className="px-3 py-2.5 text-right font-medium">Key metric</th>
+              {header("target", "Versus target", "px-3")}
+              <th className="px-3 py-2.5 font-medium">Trend</th>
+              {header("actions", "Actions", "pl-3 pr-5 text-right")}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ c, now, before, index, recs }) => {
+              const key = PRIMARY_METRIC[c.objective];
+              const v = metric(now, key);
+              const delta = change(v, metric(before, key));
+              const urgent = recs.some((r) => r.severity === "critical");
+              const trend = dailySeries([c], range, offset).map((d) => metric(d, key));
+              const good = delta === null ? 0 : METRICS[key].higherIsBetter ? delta : -delta;
+              return (
+                <tr
+                  key={c.id}
+                  onMouseEnter={() => onHover(c.id)}
+                  onMouseLeave={() => onHover(null)}
+                  className={`group relative border-b border-line transition-colors last:border-b-0 ${hovered === c.id ? "bg-brand-soft/40" : ""}`}
+                >
+                  <td className="py-3 pl-5 pr-3">
+                    <Link href={`/clients/${c.clientId}/campaigns/${c.id}`} className="font-medium text-ink after:absolute after:inset-0 group-hover:text-brand">
+                      {c.name}
+                    </Link>
+                    <div className="mt-0.5 flex items-center gap-2 text-[12px] text-ink-2">
+                      <PlatformBadge platform={c.platform} short />
+                      <span>· {c.channel}</span>
+                      <span className="flex items-center gap-1">
+                        · <span className={`h-1.5 w-1.5 rounded-full ${STATUS_TONE[c.status]}`} /> {c.status}
+                      </span>
+                    </div>
+                  </td>
+                  <td className="px-3 py-3 text-ink-2">{OBJECTIVE_LABEL[c.objective]}</td>
+                  <td className="num px-3 py-3 text-right text-ink-2">{c.dailyBudget > 0 ? `${money(c.dailyBudget)}/day` : "Shared"}</td>
+                  <td className="num px-3 py-3 text-right">{money(now.spend)}</td>
+                  <td className="px-3 py-3 text-right">
+                    <div className="num font-medium">{formatMetric(key, v)} <span className="font-normal text-ink-3">{METRICS[key].label}</span></div>
+                    <Delta value={delta} higherIsBetter={METRICS[key].higherIsBetter} />
+                  </td>
+                  <td className="px-3 py-3">
+                    {index === null || !c.target ? (
+                      <span className="text-[12px] text-ink-3">No target</span>
+                    ) : (
+                      <TargetMeter index={index} label={c.target.kind === "roas" ? `${c.target.value.toFixed(1)}x` : money(c.target.value)} />
+                    )}
+                  </td>
+                  <td className="px-3 py-3">
+                    <Sparkline values={trend} color={good < -2 ? "var(--color-bad)" : good > 2 ? "var(--color-good)" : "var(--color-ink-3)"} />
+                  </td>
+                  <td className="py-3 pl-3 pr-5 text-right">
+                    {recs.length > 0 ? (
+                      <span className={`num inline-block rounded-full px-2 py-0.5 text-[12px] font-medium ${urgent ? "bg-bad-soft text-bad" : "bg-warn-soft text-warn"}`}>
+                        {recs.length} to review
+                      </span>
+                    ) : (
+                      <span className="text-[12px] text-ink-3">None</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan={8} className="px-5 py-8 text-center text-ink-2">No campaigns match these filters.</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+/** A bar that fills to 100% at target and keeps going, capped at 150%, so over- and under-delivery read at a glance. */
+function TargetMeter({ index, label }: { index: number; label: string }) {
+  const tone = index >= 100 ? "bg-good" : index >= 85 ? "bg-warn" : "bg-bad";
+  const text = index >= 100 ? "text-good" : index >= 85 ? "text-warn" : "text-bad";
+  return (
+    <div className="w-32" title={`${index.toFixed(0)}% of the ${label} target`}>
+      <div className="relative h-1.5 rounded-full bg-line">
+        <div className={`h-1.5 rounded-full ${tone}`} style={{ width: `${Math.min(100, (index / 150) * 100)}%` }} />
+        <div className="absolute -top-1 h-3.5 w-0.5 rounded bg-ink" style={{ left: `${(100 / 150) * 100}%` }} />
+      </div>
+      <div className={`num mt-1 text-[12px] ${text}`}>
+        {index.toFixed(0)}% <span className="text-ink-3">of {label}</span>
+      </div>
+    </div>
+  );
+}

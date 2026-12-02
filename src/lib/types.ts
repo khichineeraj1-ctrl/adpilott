@@ -1,0 +1,149 @@
+export type Platform = "google" | "meta";
+export type Objective = "sales" | "leads" | "traffic" | "awareness";
+export type Tier = "Enterprise" | "Mid-market" | "Small business";
+
+export interface Client {
+  id: string;
+  name: string;
+  industry: string;
+  tier: Tier;
+  monthlyBudget: number;
+  /** The one number this client's business is judged on. */
+  northStar: Objective;
+}
+
+export interface DayMetrics {
+  date: string;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  conversions: number;
+  revenue: number;
+}
+
+/**
+ * Diagnostic signals that sit outside the daily metric stream. With live
+ * accounts these come from the Google Ads API (impression share, quality
+ * score, search terms) and the Meta Marketing API (frequency, learning
+ * phase, creative and audience reports).
+ */
+export interface Signals {
+  // Google
+  lostIsBudget?: number; // % of eligible impressions lost to budget
+  lostIsRank?: number; // % lost to ad rank
+  qualityScore?: number; // spend-weighted, 1-10
+  wastedSearchPct?: number; // % of spend on search terms with zero conversions
+  brandSharePct?: number; // % of PMax conversions from brand queries
+  // Meta
+  frequency7d?: number;
+  adSets?: number;
+  weeklyConvPerAdSet?: number;
+  audienceOverlapPct?: number;
+  activeCreatives?: number;
+  creativeAgeDays?: number;
+  qualifiedLeadRate?: number; // % of leads the sales team accepts
+  // Either
+  hookRate?: number; // % of impressions that watch 3s+ / view rate
+  lpvRate?: number; // landing page views per click
+  pageSpeedSec?: number;
+}
+
+/**
+ * The individual things inside a campaign that a recommendation can point at
+ * by name. Only what the rules need is kept, not full reports.
+ */
+export interface Entities {
+  searchTerms?: { term: string; cost: number; clicks: number; conversions: number }[];
+  keywords?: { text: string; match: string; qualityScore: number; cost: number; conversions: number; resource?: string }[];
+  ads?: { name: string; format: string; spend: number; ctr: number; ageDays: number; hookRate?: number }[];
+  adSets?: { name: string; weeklyResults: number; dailyBudget: number }[];
+}
+
+export interface Campaign {
+  id: string;
+  clientId: string;
+  name: string;
+  platform: Platform;
+  channel: string;
+  objective: Objective;
+  status: "Active" | "Learning limited" | "Limited by budget" | "Limited by target";
+  dailyBudget: number;
+  bidStrategy: string;
+  target?: { kind: "roas" | "cpa"; value: number };
+  daily: DayMetrics[];
+  signals: Signals;
+  entities?: Entities;
+  /** Where this campaign lives in Google Ads. Set only for synced campaigns; it is what makes changes applicable from the app. */
+  google?: {
+    /** The app user whose Google login gives access to this account. */
+    ownerId: string;
+    customerId: string;
+    loginCustomerId: string;
+    campaign: string; // resource name
+    budget?: string; // resource name; absent when the budget is shared across campaigns
+    /** Which campaign field holds the bid target, e.g. "maximize_conversion_value.target_roas". Absent for portfolio strategies. */
+    targetField?: string;
+  };
+}
+
+export type Severity = "critical" | "high" | "medium" | "opportunity";
+export type Category =
+  | "Tracking"
+  | "Budget"
+  | "Bidding"
+  | "Creative"
+  | "Audience"
+  | "Structure"
+  | "Keywords"
+  | "Landing page";
+
+/**
+ * A change the app can push to the ad platform itself. Carries only the
+ * intent; the server looks up the real resource from the synced campaign.
+ */
+export type ChangeOp =
+  | { type: "budget"; campaignId: string; amount: number }
+  | { type: "target"; campaignId: string; kind: "roas" | "cpa"; value: number }
+  | { type: "negative"; campaignId: string; text: string }
+  | { type: "pauseKeyword"; campaignId: string; resource: string };
+
+/** One concrete edit to make in the ad platform. */
+export interface Change {
+  /** Verb: "Raise", "Add negative", "Pause", "Merge into"… */
+  action: string;
+  /** The setting or named item being changed. */
+  item: string;
+  from?: string;
+  to?: string;
+  /** The number that justifies this specific change. */
+  note?: string;
+  /** Present when this change can be applied from the app rather than by hand. */
+  op?: ChangeOp;
+}
+
+export interface Recommendation {
+  id: string;
+  clientId: string;
+  campaignId?: string;
+  platform?: Platform;
+  objective?: Objective;
+  category: Category;
+  severity: Severity;
+  title: string;
+  /** What the data shows. */
+  diagnosis: string;
+  /** Why a senior marketer would care. */
+  why: string;
+  /** The exact edits: which item, from what, to what. */
+  changes: Change[];
+  /** How to carry them out, in order. */
+  actions: string[];
+  /** What to watch after the change, so it is judged fairly. */
+  watch: string;
+  impact: string;
+  /** Rough monthly rupee value, used only for ranking. */
+  impactValue: number;
+  confidence: "High" | "Medium" | "Low";
+  effort: string;
+  evidence: { label: string; value: string }[];
+}
