@@ -14,7 +14,7 @@ export function Sidebar() {
 
   async function signOut() {
     await fetch("/api/auth/logout", { method: "POST" });
-    window.location.assign("/login"); // full reload on purpose, to drop everything held in memory
+    window.location.assign(new URL("/login", window.location.origin)); // full reload on purpose, to drop everything held in memory
   }
 
   const item = (active: boolean) =>

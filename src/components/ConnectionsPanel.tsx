@@ -110,7 +110,7 @@ export function ConnectionsPanel({ google, signups }: { google: GoogleStatus; si
     if (!window.confirm("Disconnect your Google Ads accounts? Their data is removed from AdPilot and you are signed out.")) return;
     setBusy("disconnect");
     await fetch("/api/google/disconnect", { method: "POST" });
-    window.location.assign("/login"); // full reload on purpose, to drop everything held in memory
+    window.location.assign(new URL("/login", window.location.origin)); // full reload on purpose, to drop everything held in memory
   }
 
   async function copyLink() {
