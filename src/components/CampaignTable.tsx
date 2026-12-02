@@ -10,6 +10,7 @@ import { Delta, PlatformBadge, Sparkline } from "./ui";
 
 const STATUS_TONE: Record<Campaign["status"], string> = {
   Active: "bg-good",
+  Paused: "bg-ink-2",
   "Learning limited": "bg-warn",
   "Limited by budget": "bg-warn",
   "Limited by target": "bg-warn",

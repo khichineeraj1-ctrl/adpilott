@@ -382,6 +382,10 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
       : nested("targetCpa", "targetCpaMicros") ? "target_cpa.target_cpa_micros"
       : undefined;
 
+    // A paused campaign is worth showing only if it ran in the window; one that never did is just clutter.
+    const paused = c.status === "PAUSED";
+    if (paused && !daily.some((d) => d.spend > 0 || d.impressions > 0)) continue;
+
     const last30 = daily.slice(-30);
     const conv30 = last30.reduce((s, d) => s + d.conversions, 0);
     const value30 = last30.reduce((s, d) => s + d.revenue, 0);
@@ -399,7 +403,7 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
       platform: "google",
       channel: CHANNEL[channel] ?? title(channel),
       objective: inferObjective(channel, bidType, target, conv30, value30),
-      status: (s.lostIsBudget ?? 0) >= 15 ? "Limited by budget" : "Active",
+      status: paused ? "Paused" : (s.lostIsBudget ?? 0) >= 15 ? "Limited by budget" : "Active",
       dailyBudget: micros(meta.campaignBudget?.amountMicros),
       bidStrategy: bidStrategy(bidType, Boolean(target)),
       target,
@@ -440,14 +444,14 @@ async function fetchReports(token: string, account: GoogleAccount, from: string,
   const optional = (gaql: string) => q(gaql).catch(() => [] as Row[]);
 
   const [daily, impressionShare, searchTerms, keywords] = await Promise.all([
-    q(`SELECT campaign.id, campaign.name, campaign.resource_name, campaign.campaign_budget, campaign.bidding_strategy,
+    q(`SELECT campaign.id, campaign.name, campaign.status, campaign.resource_name, campaign.campaign_budget, campaign.bidding_strategy,
               campaign.advertising_channel_type, campaign.bidding_strategy_type,
               campaign.maximize_conversion_value.target_roas, campaign.target_roas.target_roas,
               campaign.maximize_conversions.target_cpa_micros, campaign.target_cpa.target_cpa_micros,
               campaign_budget.amount_micros, campaign_budget.explicitly_shared, segments.date,
               metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value
        FROM campaign
-       WHERE campaign.status = 'ENABLED' AND segments.date BETWEEN '${from}' AND '${to}'`),
+       WHERE campaign.status IN ('ENABLED', 'PAUSED') AND segments.date BETWEEN '${from}' AND '${to}'`),
     optional(`SELECT campaign.id, metrics.search_budget_lost_impression_share, metrics.search_rank_lost_impression_share
               FROM campaign
               WHERE campaign.status = 'ENABLED' AND campaign.advertising_channel_type = 'SEARCH'
@@ -486,7 +490,7 @@ export async function syncAccounts(userId: string, ids: string[] | "all") {
         clients.push(mapped.client);
         campaigns.push(...mapped.campaigns);
       } else {
-        failed.push(`${account.name}: no enabled campaigns in the last ${HISTORY_DAYS} days`);
+        failed.push(`${account.name}: no campaigns with activity in the last ${HISTORY_DAYS} days`);
       }
     } catch (e) {
       failed.push(`${account.name}: ${(e as Error).message}`);

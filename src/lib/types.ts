@@ -66,7 +66,7 @@ export interface Campaign {
   platform: Platform;
   channel: string;
   objective: Objective;
-  status: "Active" | "Learning limited" | "Limited by budget" | "Limited by target";
+  status: "Active" | "Paused" | "Learning limited" | "Limited by budget" | "Limited by target";
   dailyBudget: number;
   bidStrategy: string;
   target?: { kind: "roas" | "cpa"; value: number };

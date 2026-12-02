@@ -815,6 +815,7 @@ export function buildRecommendations({ clients, campaigns }: { clients: Client[]
     }
   }
   for (const c of campaigns) {
+    if (c.status === "Paused") continue; // nothing to fix on a campaign that is switched off
     const client = clients.find((cl) => cl.id === c.clientId);
     if (!client) continue;
     for (const r of campaignRules(c, client)) {
