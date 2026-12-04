@@ -62,6 +62,9 @@ async function Login({ searchParams }: { searchParams: Promise<{ error?: string 
         <p className="mt-3 text-center text-[12.5px] leading-relaxed text-ink-2">
           Google will ask you to allow AdPilot to manage your Google Ads campaigns. You can remove this access at any time from your Google account.
         </p>
+        <p className="mt-3 text-center text-[12.5px] text-ink-2">
+          <a href="/privacy" className="hover:underline">Privacy policy</a> · <a href="/terms" className="hover:underline">Terms of service</a>
+        </p>
       </div>
     </main>
   );

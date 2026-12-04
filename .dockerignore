@@ -1,0 +1,10 @@
+# Never send secrets or local data into the build.
+.env*
+!.env.example
+.data
+.git
+.next
+node_modules
+.claude
+*.md
+!README.md
