@@ -256,10 +256,15 @@ function bidStrategy(type: string, hasTarget: boolean) {
  * think, so it is inferred from how the campaign is bought and what it
  * produces. Worth making editable per campaign later.
  */
-function inferObjective(channel: string, bidType: string, target: Campaign["target"], conv30: number, value30: number): Objective {
+function inferObjective(channel: string, bidType: string, target: Campaign["target"], conv: number, value: number, name: string): Objective {
   if (bidType === "TARGET_CPM" || bidType === "MANUAL_CPM" || bidType === "MANUAL_CPV") return "awareness";
-  if (target?.kind === "roas" || (value30 > 0 && conv30 > 0 && value30 / conv30 > 1.5)) return "sales";
-  if (target?.kind === "cpa" || conv30 > 0) return "leads";
+  if (target?.kind === "roas" || bidType === "MAXIMIZE_CONVERSION_VALUE" || bidType === "TARGET_ROAS" || (value > 0 && conv > 0 && value / conv > 1.5)) return "sales";
+  if (/\b(sales?|purchase|shop|ecom|catalog(ue)?)\b/i.test(name)) return "sales";
+  // Bidding for conversions, having converted in the 90-day window, or being named for leads or calls all mean leads,
+  // even when the campaign is paused and has nothing in the last 30 days.
+  if (target?.kind === "cpa" || bidType === "MAXIMIZE_CONVERSIONS" || bidType === "TARGET_CPA" || conv > 0) return "leads";
+  if (/\b(leads?|calls?|enquir(y|ies)|inquir(y|ies)|appointments?|bookings?|forms?)\b/i.test(name)) return "leads";
+  if (channel === "PERFORMANCE_MAX") return "leads";
   if (channel === "VIDEO") return "awareness";
   return "traffic";
 }
@@ -281,6 +286,8 @@ export interface Reports {
   placements?: Row[];
   /** Video campaigns: views and impressions over the last 30 days. */
   video?: Row[];
+  /** Search auction insights by competitor domain, when Google returns them. */
+  auction?: Row[];
 }
 
 /** Pure mapping from raw API rows to the app's model. Kept separate from the network calls so it can be tested. */
@@ -319,10 +326,32 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
     const s = sig(String(row.campaign?.id));
     s.lostIsBudget = pctOf(row.metrics?.searchBudgetLostImpressionShare);
     s.lostIsRank = pctOf(row.metrics?.searchRankLostImpressionShare);
+    s.impressionShare = pctOf(row.metrics?.searchImpressionShare);
+    s.topImpressionShare = pctOf(row.metrics?.searchTopImpressionShare);
+    s.absTopImpressionShare = pctOf(row.metrics?.searchAbsoluteTopImpressionShare);
   }
+
 
   const entities = new Map<string, Entities>();
   const ent = (id: string) => entities.get(id) ?? entities.set(id, {}).get(id)!;
+
+  // Auction insights: Google lists these metrics as not publicly available, so most developer tokens get nothing back.
+  for (const row of reports.auction ?? []) {
+    const domain = String(row.segments?.auctionInsightDomain ?? "");
+    if (!domain) continue;
+    const m = row.metrics ?? {};
+    const p = (k: string) => Math.round(num(m[k]) * 1000) / 10;
+    (ent(String(row.campaign?.id)).competitors ??= []).push({
+      domain,
+      impressionShare: p("auctionInsightSearchImpressionShare"),
+      overlapRate: p("auctionInsightSearchOverlapRate"),
+      outrankingShare: p("auctionInsightSearchOutrankingShare"),
+      positionAboveRate: p("auctionInsightSearchPositionAboveRate"),
+      topRate: p("auctionInsightSearchTopImpressionPercentage"),
+      absTopRate: p("auctionInsightSearchAbsoluteTopImpressionPercentage"),
+    });
+  }
+  for (const e of entities.values()) e.competitors = e.competitors?.sort((a, b) => b.impressionShare - a.impressionShare).slice(0, 10);
 
   // Search terms arrive per ad group; add them up per campaign, then keep the
   // costliest ones that never converted so recommendations can name them.
@@ -465,9 +494,6 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
     const paused = c.status === "PAUSED";
     if (paused && !daily.some((d) => d.spend > 0 || d.impressions > 0)) continue;
 
-    const last30 = daily.slice(-30);
-    const conv30 = last30.reduce((s, d) => s + d.conversions, 0);
-    const value30 = last30.reduce((s, d) => s + d.revenue, 0);
     const s = signals.get(id) ?? {};
 
     for (const d of daily) {
@@ -481,7 +507,10 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
       name: String(c.name ?? id),
       platform: "google",
       channel: CHANNEL[channel] ?? title(channel),
-      objective: inferObjective(channel, bidType, target, conv30, value30),
+      objective: inferObjective(
+        channel, bidType, target,
+        daily.reduce((a, d) => a + d.conversions, 0), daily.reduce((a, d) => a + d.revenue, 0), String(c.name ?? ""),
+      ),
       status: paused ? "Paused" : (s.lostIsBudget ?? 0) >= 15 ? "Limited by budget" : "Active",
       dailyBudget: micros(meta.campaignBudget?.amountMicros),
       bidStrategy: bidStrategy(bidType, Boolean(target)),
@@ -522,7 +551,7 @@ async function fetchReports(token: string, account: GoogleAccount, from: string,
   // one (no search campaigns, say) should still sync.
   const optional = (gaql: string) => q(gaql).catch(() => [] as Row[]);
 
-  const [daily, impressionShare, searchTerms, keywords, ads, assetGroups, placements, video] = await Promise.all([
+  const [daily, impressionShare, searchTerms, keywords, ads, assetGroups, placements, video, auction] = await Promise.all([
     q(`SELECT campaign.id, campaign.name, campaign.status, campaign.resource_name, campaign.campaign_budget, campaign.bidding_strategy,
               campaign.advertising_channel_type, campaign.bidding_strategy_type,
               campaign.maximize_conversion_value.target_roas, campaign.target_roas.target_roas,
@@ -531,9 +560,10 @@ async function fetchReports(token: string, account: GoogleAccount, from: string,
               metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value
        FROM campaign
        WHERE campaign.status IN ('ENABLED', 'PAUSED') AND segments.date BETWEEN '${from}' AND '${to}'`),
-    optional(`SELECT campaign.id, metrics.search_budget_lost_impression_share, metrics.search_rank_lost_impression_share
+    optional(`SELECT campaign.id, metrics.search_budget_lost_impression_share, metrics.search_rank_lost_impression_share,
+                     metrics.search_impression_share, metrics.search_top_impression_share, metrics.search_absolute_top_impression_share
               FROM campaign
-              WHERE campaign.status = 'ENABLED' AND campaign.advertising_channel_type = 'SEARCH'
+              WHERE campaign.status IN ('ENABLED', 'PAUSED') AND campaign.advertising_channel_type IN ('SEARCH', 'SHOPPING')
                 AND segments.date DURING LAST_30_DAYS`),
     optional(`SELECT campaign.id, search_term_view.search_term, metrics.cost_micros, metrics.clicks, metrics.conversions
               FROM search_term_view
@@ -567,8 +597,14 @@ async function fetchReports(token: string, account: GoogleAccount, from: string,
        WHERE campaign.advertising_channel_type = 'VIDEO' AND segments.date DURING LAST_30_DAYS`)
       .catch(() => optional(`SELECT campaign.id, metrics.video_views, metrics.impressions FROM campaign
        WHERE campaign.advertising_channel_type = 'VIDEO' AND segments.date DURING LAST_30_DAYS`)),
+    optional(`SELECT campaign.id, segments.auction_insight_domain,
+                     metrics.auction_insight_search_impression_share, metrics.auction_insight_search_overlap_rate,
+                     metrics.auction_insight_search_outranking_share, metrics.auction_insight_search_position_above_rate,
+                     metrics.auction_insight_search_top_impression_percentage, metrics.auction_insight_search_absolute_top_impression_percentage
+              FROM campaign
+              WHERE campaign.advertising_channel_type = 'SEARCH' AND segments.date DURING LAST_30_DAYS`),
   ]);
-  return { daily, impressionShare, searchTerms, keywords, ads, assetGroups, placements, video };
+  return { daily, impressionShare, searchTerms, keywords, ads, assetGroups, placements, video, auction };
 }
 
 const MAX_ACCOUNTS = 25;

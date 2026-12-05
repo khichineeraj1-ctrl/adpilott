@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Search } from "lucide-react";
-import { change, dailySeries, formatMetric, metric, METRICS, money, OBJECTIVE_LABEL, PRIMARY_METRIC, targetIndex, totals } from "@/lib/metrics";
+import { change, dailySeries, formatMetric, metric, METRICS, money, OBJECTIVE_LABEL, PRIMARY_METRIC, targetIndex, totals, type MetricKey } from "@/lib/metrics";
 import type { Campaign, Objective, Platform } from "@/lib/types";
 import { useOpenRecs, useWindow } from "./DataProvider";
 import { Delta, PlatformBadge, Sparkline } from "./ui";
@@ -16,7 +16,18 @@ const STATUS_TONE: Record<Campaign["status"], string> = {
   "Limited by target": "bg-warn",
 };
 
-type SortKey = "name" | "budget" | "spend" | "target" | "actions";
+type SortKey = "name" | "budget" | "spend" | "target" | "actions" | "is" | MetricKey;
+
+/** The numbers every campaign row shows, in order. Cost / conv. and ROAS follow the campaign's objective. */
+const COLUMNS: { key: MetricKey; label: string }[] = [
+  { key: "impressions", label: "Impr." },
+  { key: "clicks", label: "Clicks" },
+  { key: "ctr", label: "CTR" },
+  { key: "cpc", label: "Avg. CPC" },
+  { key: "conversions", label: "Conv." },
+  { key: "cvr", label: "Conv. rate" },
+  { key: "cpa", label: "Cost / conv." },
+];
 
 /**
  * Campaign list with platform and objective filters, search and sortable
@@ -55,25 +66,29 @@ export function CampaignTable({
       recs: open.filter((r) => r.campaignId === c.id),
     }))
     .sort((a, b) => {
-      const by: Record<SortKey, number> = {
-        name: a.c.name.localeCompare(b.c.name),
-        budget: a.c.dailyBudget - b.c.dailyBudget,
-        spend: a.now.spend - b.now.spend,
+      const k = sort.key;
+      const by =
+        k === "name" ? a.c.name.localeCompare(b.c.name)
+        : k === "budget" ? a.c.dailyBudget - b.c.dailyBudget
         // Campaigns without a target sort as if exactly on it.
-        target: (a.index ?? 100) - (b.index ?? 100),
-        actions: a.recs.length - b.recs.length,
-      };
-      return by[sort.key] * sort.dir;
+        : k === "target" ? (a.index ?? 100) - (b.index ?? 100)
+        : k === "actions" ? a.recs.length - b.recs.length
+        : k === "is" ? (a.c.signals.impressionShare ?? -1) - (b.c.signals.impressionShare ?? -1)
+        : metric(a.now, k) - metric(b.now, k);
+      return by * sort.dir;
     });
 
-  const firstDir: Record<SortKey, 1 | -1> = { name: 1, budget: -1, spend: -1, target: 1, actions: -1 };
+  const firstDir = (key: SortKey): 1 | -1 => (key === "name" || key === "target" || key === "cpa" || key === "cpc" ? 1 : -1);
+  const hasTarget = rows.some((r) => r.c.target);
+  const hasSales = rows.some((r) => r.c.objective === "sales");
+  const hasIs = rows.some((r) => r.c.signals.impressionShare !== undefined);
   const header = (key: SortKey, label: string, cls = "px-3 text-right") => {
     const on = sort.key === key;
     const Icon = sort.dir === 1 ? ArrowUp : ArrowDown;
     return (
-      <th className={`py-2.5 font-medium ${cls}`} aria-sort={on ? (sort.dir === 1 ? "ascending" : "descending") : "none"}>
+      <th key={key} className={`whitespace-nowrap py-2.5 font-medium ${cls}`} aria-sort={on ? (sort.dir === 1 ? "ascending" : "descending") : "none"}>
         <button
-          onClick={() => setSort(on ? { key, dir: sort.dir === 1 ? -1 : 1 } : { key, dir: firstDir[key] })}
+          onClick={() => setSort(on ? { key, dir: sort.dir === 1 ? -1 : 1 } : { key, dir: firstDir(key) })}
           className={`inline-flex items-center gap-1 hover:text-ink ${on ? "text-ink" : ""}`}
         >
           {label}
@@ -122,15 +137,17 @@ export function CampaignTable({
         </div>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[960px] text-[13px]">
+        <table className="w-full min-w-[1280px] text-[13px]">
           <thead>
             <tr className="border-b border-line text-left text-[12px] text-ink-2">
-              {header("name", "Campaign", "pl-5 pr-3")}
+              {header("name", "Campaign", "sticky left-0 z-10 bg-surface pl-5 pr-3")}
               <th className="px-3 py-2.5 font-medium">Objective</th>
               {header("budget", "Budget")}
               {header("spend", "Spend")}
-              <th className="px-3 py-2.5 text-right font-medium">Key metric</th>
-              {header("target", "Versus target", "px-3")}
+              {COLUMNS.map((col) => header(col.key, col.label))}
+              {hasSales && header("roas", "ROAS")}
+              {hasIs && header("is", "Impr. share")}
+              {hasTarget && header("target", "Versus target", "px-3")}
               <th className="px-3 py-2.5 font-medium">Trend</th>
               {header("actions", "Actions", "pl-3 pr-5 text-right")}
             </tr>
@@ -150,7 +167,7 @@ export function CampaignTable({
                   onMouseLeave={() => onHover(null)}
                   className={`group relative border-b border-line transition-colors last:border-b-0 ${hovered === c.id ? "bg-brand-soft/40" : ""}`}
                 >
-                  <td className="py-3 pl-5 pr-3">
+                  <td className={`sticky left-0 z-10 min-w-[260px] py-3 pl-5 pr-3 transition-colors ${hovered === c.id ? "bg-[#f3f7fe]" : "bg-surface"}`}>
                     <Link href={`/clients/${c.clientId}/campaigns/${c.id}`} className="font-medium text-ink after:absolute after:inset-0 group-hover:text-brand">
                       {c.name}
                     </Link>
@@ -165,17 +182,40 @@ export function CampaignTable({
                   <td className="px-3 py-3 text-ink-2">{OBJECTIVE_LABEL[c.objective]}</td>
                   <td className="num px-3 py-3 text-right text-ink-2">{c.dailyBudget > 0 ? `${money(c.dailyBudget)}/day` : "Shared"}</td>
                   <td className="num px-3 py-3 text-right">{money(now.spend)}</td>
-                  <td className="px-3 py-3 text-right">
-                    <div className="num font-medium">{formatMetric(key, v)} <span className="font-normal text-ink-3">{METRICS[key].label}</span></div>
-                    <Delta value={delta} higherIsBetter={METRICS[key].higherIsBetter} />
-                  </td>
-                  <td className="px-3 py-3">
-                    {index === null || !c.target ? (
-                      <span className="text-[12px] text-ink-3">No target</span>
-                    ) : (
-                      <TargetMeter index={index} label={c.target.kind === "roas" ? `${c.target.value.toFixed(1)}x` : money(c.target.value)} />
-                    )}
-                  </td>
+                  {COLUMNS.map((col) => {
+                    const val = metric(now, col.key);
+                    const empty = (col.key === "cpa" && now.conversions === 0) || ((col.key === "ctr" || col.key === "cpc") && now.clicks === 0 && now.impressions === 0) || (col.key === "cvr" && now.clicks === 0);
+                    return (
+                      <td key={col.key} className={`num whitespace-nowrap px-3 py-3 text-right ${col.key === key ? "font-semibold" : ""}`}>
+                        {empty ? <span className="text-ink-3">–</span> : formatMetric(col.key, val)}
+                        {col.key === key && <Delta value={delta} higherIsBetter={METRICS[key].higherIsBetter} />}
+                      </td>
+                    );
+                  })}
+                  {hasSales && (
+                    <td className="num whitespace-nowrap px-3 py-3 text-right">{now.revenue > 0 ? formatMetric("roas", metric(now, "roas")) : <span className="text-ink-3">–</span>}</td>
+                  )}
+                  {hasIs && (
+                    <td className="num whitespace-nowrap px-3 py-3 text-right">
+                      {c.signals.impressionShare === undefined ? (
+                        <span className="text-ink-3">–</span>
+                      ) : (
+                        <ShareBar
+                          value={c.signals.impressionShare}
+                          detail={`Top ${c.signals.topImpressionShare ?? "–"}% · Abs. top ${c.signals.absTopImpressionShare ?? "–"}% · Lost to budget ${c.signals.lostIsBudget ?? "–"}% · Lost to rank ${c.signals.lostIsRank ?? "–"}% (last 30 days)`}
+                        />
+                      )}
+                    </td>
+                  )}
+                  {hasTarget && (
+                    <td className="px-3 py-3">
+                      {index === null || !c.target ? (
+                        <span className="text-[12px] text-ink-3">No target</span>
+                      ) : (
+                        <TargetMeter index={index} label={c.target.kind === "roas" ? `${c.target.value.toFixed(1)}x` : money(c.target.value)} />
+                      )}
+                    </td>
+                  )}
                   <td className="px-3 py-3">
                     <Sparkline values={trend} color={good < -2 ? "var(--color-bad)" : good > 2 ? "var(--color-good)" : "var(--color-ink-3)"} />
                   </td>
@@ -193,7 +233,7 @@ export function CampaignTable({
             })}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-5 py-8 text-center text-ink-2">No campaigns match these filters.</td>
+                <td colSpan={20} className="px-5 py-8 text-center text-ink-2">No campaigns match these filters.</td>
               </tr>
             )}
           </tbody>
@@ -215,6 +255,18 @@ function TargetMeter({ index, label }: { index: number; label: string }) {
       </div>
       <div className={`num mt-1 text-[12px] ${text}`}>
         {index.toFixed(0)}% <span className="text-ink-3">of {label}</span>
+      </div>
+    </div>
+  );
+}
+
+/** Impression share as a number with a small bar; the breakdown shows on hover. */
+function ShareBar({ value, detail }: { value: number; detail: string }) {
+  return (
+    <div title={detail} className="ml-auto w-20 cursor-help">
+      <div>{value}%</div>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line">
+        <div className={`h-full rounded-full ${value >= 60 ? "bg-good" : value >= 30 ? "bg-warn" : "bg-bad"}`} style={{ width: `${Math.min(100, value)}%` }} />
       </div>
     </div>
   );

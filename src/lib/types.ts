@@ -31,6 +31,9 @@ export interface Signals {
   // Google
   lostIsBudget?: number; // % of eligible impressions lost to budget
   lostIsRank?: number; // % lost to ad rank
+  impressionShare?: number; // % of eligible Search/Shopping impressions won (30 days)
+  topImpressionShare?: number; // % of eligible impressions shown above the organic results
+  absTopImpressionShare?: number; // % of eligible impressions shown in position 1
   qualityScore?: number; // spend-weighted, 1-10
   wastedSearchPct?: number; // % of spend on search terms with zero conversions
   brandSharePct?: number; // % of PMax conversions from brand queries
@@ -64,6 +67,8 @@ export interface Entities {
   rsas?: SearchAd[];
   /** Google Performance Max: enabled asset groups with ad strength and 30-day results. */
   assetGroups?: { name: string; strength?: string; cost: number; conversions: number; value: number }[];
+  /** Google Search: other advertisers in the same auctions (only when Google returns auction insights). */
+  competitors?: { domain: string; impressionShare: number; overlapRate: number; outrankingShare: number; positionAboveRate: number; topRate: number; absTopRate: number }[];
   /** Google Display, Video and Demand Gen: where ads showed, costliest first. */
   placements?: { name: string; type: string; cost: number; clicks: number; impressions: number; conversions: number }[];
 }

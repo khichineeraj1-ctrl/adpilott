@@ -198,7 +198,14 @@ export const campaigns: Campaign[] = specs.map((s) => {
   bidStrategy: s.bid,
   target: s.target,
   daily,
-  signals: s.sig,
+  // Search impression share follows from what is lost to budget and rank.
+  signals:
+    s.channel === "Search" && s.sig.lostIsBudget !== undefined && s.sig.lostIsRank !== undefined
+      ? (() => {
+          const is = Math.max(5, 100 - s.sig.lostIsBudget - s.sig.lostIsRank);
+          return { ...s.sig, impressionShare: is, topImpressionShare: Math.round(is * 0.72), absTopImpressionShare: Math.round(is * 0.38) };
+        })()
+      : s.sig,
   entities: buildEntities(s, daily),
   };
 });

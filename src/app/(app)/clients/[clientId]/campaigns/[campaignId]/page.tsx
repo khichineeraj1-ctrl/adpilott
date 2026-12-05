@@ -7,6 +7,7 @@ import { BudgetSimulator } from "@/components/BudgetSimulator";
 import { EntityBreakdown } from "@/components/EntityBreakdown";
 import { PerformancePanel } from "@/components/PerformancePanel";
 import { RecommendationCard } from "@/components/RecommendationCard";
+import { SearchVisibility } from "@/components/SearchVisibility";
 import { PageHeader, PlatformBadge } from "@/components/ui";
 import { diagnose, type Level } from "@/lib/diagnostics";
 import { money, OBJECTIVE_LABEL, OBJECTIVE_METRICS } from "@/lib/metrics";
@@ -84,6 +85,8 @@ export default function CampaignPage() {
       </section>
 
       <PerformancePanel campaigns={[campaign]} metrics={OBJECTIVE_METRICS[campaign.objective]} split="previous" />
+
+      <SearchVisibility campaign={campaign} />
 
 
       <div className="mt-6">
