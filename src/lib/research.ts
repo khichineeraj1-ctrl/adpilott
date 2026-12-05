@@ -97,7 +97,7 @@ const TOPICS: [string[], string[]][] = [
   [["hospital", "clinic", "doctor", "gyne", "gyno", "pregnan", "ivf", "fertil", "matern", "deliver", "dental", "dentist", "surg", "ortho", "urolog", "cardi", "derma", "skin", "eye", "lasik", "cancer", "onco", "neuro", "pediatr", "physio", "treatment", "medical", "health", "kidney", "liver", "knee", "spine"], ["health", "medical", "healthcare", "hospital", "clinic"]],
   [["lady", "ladies", "female", "gyne", "gyno", "pregnan", "matern", "obstet"], ["women", "maternity"]],
   [["flat", "bhk", "apartment", "villa", "plot", "propert", "house", "residential", "realty", "builder"], ["real", "estate", "residential", "property", "properties"]],
-  [["course", "college", "school", "mba", "coaching", "admission", "university", "degree", "education", "class"], ["education", "college", "degree", "courses"]],
+  [["course", "college", "school", "mba", "coaching", "admission", "university", "degree", "education", "class"], ["education", "college", "degree", "courses", "tutoring", "preparation"]],
   [["loan", "credit", "insurance", "invest", "mutual", "bank", "emi"], ["financial", "loans", "insurance", "banking", "investment"]],
   [["car", "cars", "bike", "bikes", "scooter", "suv", "motorcycle", "vehicle"], ["autos", "vehicles", "motor"]],
   [["beauty", "cosmetic", "makeup", "hair", "salon", "skincare"], ["beauty", "cosmetics", "hair"]],
@@ -126,6 +126,12 @@ export function topicVocabulary(texts: string[]): TopicVocabulary {
   return { direct: [...direct], implied: [...implied].filter((w) => !direct.has(w)) };
 }
 
+// Words that put a segment in a different context ("Health & Medical Jobs", "Health Insurance",
+// "Domain Registration"): such a segment fits only when the account itself uses that word.
+const CONTEXT = new Set(
+  "job jobs employment career education training course courses insurance rental rentals rent registration ticket tickets trip trips travel shopping supplies".split(" ").map(stem),
+);
+
 // Stricter than search-term matching: no typo tolerance, prefixes only for longer words.
 const same = (a: string, b: string) => a === b || (Math.min(a.length, b.length) >= 5 && (a.startsWith(b) || b.startsWith(a)));
 
@@ -133,8 +139,10 @@ const same = (a: string, b: string) => a === b || (Math.min(a.length, b.length) 
 export function matchSegments(names: string[], vocab: TopicVocabulary, limit = 6): string[] {
   const scored = names.flatMap((name) => {
     const ws = words(name).filter((w) => w.length >= 3 && !SEGMENT_STOP.has(w)).map(stem);
-    // Short single names are usually brands ("Mini", "Audi"), not topics.
-    if (!ws.length || ws.every((w) => w.length <= 4)) return [];
+    // A short one-word name is usually a brand ("Mini", "Audi"), not a topic.
+    if (!ws.length || (words(name).length === 1 && name.length <= 4)) return [];
+    const known = (w: string) => vocab.direct.some((v) => same(v, w)) || vocab.implied.some((v) => same(v, w));
+    if (ws.some((w) => CONTEXT.has(w) && !known(w))) return [];
     let score = 0;
     for (const w of ws) score += vocab.direct.some((v) => same(v, w)) ? 1.1 : vocab.implied.some((v) => same(v, w)) ? 0.5 : 0;
     // Half-matches like "Health Insurance" for a clinic stay out.

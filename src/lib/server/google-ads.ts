@@ -625,11 +625,12 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
     audiences: reports.userLists ? { lists: userLists(reports.userLists), inMarket: [] } : undefined,
   };
   if (client.audiences && reports.inMarket?.length) {
-    const texts = campaigns.flatMap((c) => [
-      c.name,
+    // What the account sells comes from its keywords and research; campaign names ("Sub Domain", "New Landing Page") only when there are none.
+    const kwTexts = campaigns.flatMap((c) => [
       ...(c.entities?.keywordStats ?? []).map((k) => k.text),
       ...(c.entities?.keywordIdeas ?? []).slice(0, 50).map((i) => i.text),
     ]);
+    const texts = kwTexts.length ? kwTexts : campaigns.map((c) => c.name);
     client.audiences.inMarket = matchSegments(reports.inMarket, topicVocabulary(texts));
     console.info(`In-market matches for ${account.id}: ${client.audiences.inMarket.join(" | ") || "none"} (from ${reports.inMarket.length} segments)`);
   }

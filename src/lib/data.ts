@@ -24,7 +24,8 @@ export const clients: Client[] = [
         { name: "All visitors (Google Ads)", kind: "Website and app visitors", searchSize: 4200, displaySize: 11000 },
         { name: "Appointment bookers", kind: "Website and app visitors", searchSize: 300, displaySize: 900 },
       ],
-      inMarket: ["Dental Services", "Cosmetic Dental Services", "Health"],
+      // Google has no in-market segments for health services, so a dental clinic gets none.
+      inMarket: [],
     },
   },
 ];
