@@ -667,13 +667,19 @@ function campaignRules(c: Campaign, client: Client, peers: Campaign[]): (Draft &
       structure.push({ action: "Split campaign", item: `"${c.name}"`, from: `${services.length} services sharing one budget`, to: services.map((t, i) => `${themeLabel(t)} (${money(cpas[i])}/result)`).join(" · ") });
     }
     if (structure.length) {
+      const onlyBrand = structure.every((ch) => ch.action === "Move");
+      const mixedServices = structure.some((ch) => ch.action === "Split ad group" || ch.action === "Split campaign");
       out.push({
         rule: "structure",
         changes: structure,
         category: "Structure",
         severity: "medium",
-        title: "Campaign structure mixes services that need their own ads and budgets",
-        diagnosis: `Keywords for different services share ad groups or a budget, so one ad and one landing page have to serve them all, and the budget drifts to whichever service is cheapest to click rather than most valuable.`,
+        title: onlyBrand
+          ? "Brand keywords are mixed into a non-brand campaign"
+          : mixedServices ? "Campaign structure mixes services that need their own ads and budgets" : "Ad groups are too large to match ads to searches",
+        diagnosis: onlyBrand
+          ? `Brand searches carry ${structure[0].note ?? "part of the keyword spend"} in this campaign. They convert far more cheaply than searches for the service, so they flatter its results and hide how the non-brand keywords really perform.`
+          : `Keywords for different services share ad groups or a budget, so one ad and one landing page have to serve them all, and the budget drifts to whichever service is cheapest to click rather than most valuable.`,
         why: "One service per ad group lets the ad and page say exactly what was searched, which lifts CTR, quality score and conversion rate. Separate campaigns for services with very different costs let you fund each by its value.",
         actions: [
           "Create one ad group per service shown above, moving the keywords listed.",
@@ -688,7 +694,7 @@ function campaignRules(c: Campaign, client: Client, peers: Campaign[]): (Draft &
         effort: "Half a day",
         evidence: [
           { label: "Ad groups", value: String(groups.size) },
-          { label: "Services found", value: String(all.filter((t) => t.name !== "general").length) },
+          { label: "Services found", value: String(services.length || all.filter((t) => t.name !== "general" && t.name !== "brand" && t.cost >= total * 0.1).length) },
         ],
       });
     }
