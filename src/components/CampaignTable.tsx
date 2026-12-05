@@ -60,13 +60,19 @@ export function CampaignTable({
   const { range, offset } = useWindow();
   const open = useOpenRecs();
   const [objective, setObjective] = useState<Objective | "all">("all");
+  const [state, setState] = useState<"all" | "running" | "paused">("all");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "spend", dir: -1 });
 
   const objectives = [...new Set(campaigns.map((c) => c.objective))];
+  // Status counts follow the platform filter so the chips match what the table can show.
+  const inPlatform = campaigns.filter((c) => platform === "all" || c.platform === platform);
+  const pausedCount = inPlatform.filter((c) => c.status === "Paused").length;
+  const runningCount = inPlatform.length - pausedCount;
   const rows = campaigns
     .filter((c) => platform === "all" || c.platform === platform)
     .filter((c) => objective === "all" || c.objective === objective)
+    .filter((c) => state === "all" || (state === "paused") === (c.status === "Paused"))
     .filter((c) => c.name.toLowerCase().includes(query.trim().toLowerCase()))
     .map((c) => ({
       c,
@@ -108,7 +114,7 @@ export function CampaignTable({
     );
   };
 
-  const chip = (active: boolean, label: string, onClick: () => void) => (
+  const chip = (active: boolean, label: string, onClick: () => void, count?: number) => (
     <button
       key={label}
       onClick={onClick}
@@ -118,6 +124,7 @@ export function CampaignTable({
       }`}
     >
       {label}
+      {count !== undefined && <span className="num ml-1 font-normal opacity-70">{count}</span>}
     </button>
   );
 
@@ -134,6 +141,10 @@ export function CampaignTable({
           <span className="mx-1 h-5 w-px bg-line" />
           {chip(objective === "all", "All objectives", () => setObjective("all"))}
           {objectives.map((o) => chip(objective === o, OBJECTIVE_LABEL[o], () => setObjective(objective === o ? "all" : o)))}
+          <span className="mx-1 h-5 w-px bg-line" />
+          {chip(state === "all", "All statuses", () => setState("all"))}
+          {chip(state === "running", "Running", () => setState(state === "running" ? "all" : "running"), runningCount)}
+          {chip(state === "paused", "Paused", () => setState(state === "paused" ? "all" : "paused"), pausedCount)}
           <label className="relative ml-1">
             <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
             <input
