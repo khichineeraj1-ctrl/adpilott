@@ -34,6 +34,7 @@ export interface Signals {
   qualityScore?: number; // spend-weighted, 1-10
   wastedSearchPct?: number; // % of spend on search terms with zero conversions
   brandSharePct?: number; // % of PMax conversions from brand queries
+  viewRate?: number; // Video: % of impressions that became views
   // Meta
   frequency7d?: number;
   adSets?: number;
@@ -61,6 +62,10 @@ export interface Entities {
   keywordStats?: KeywordStat[];
   /** Google: enabled responsive search ads with 30-day results. */
   rsas?: SearchAd[];
+  /** Google Performance Max: enabled asset groups with ad strength and 30-day results. */
+  assetGroups?: { name: string; strength?: string; cost: number; conversions: number; value: number }[];
+  /** Google Display, Video and Demand Gen: where ads showed, costliest first. */
+  placements?: { name: string; type: string; cost: number; clicks: number; impressions: number; conversions: number }[];
 }
 
 /** Google's rating of one quality score component. */
@@ -159,6 +164,8 @@ export interface Recommendation {
   campaignId?: string;
   platform?: Platform;
   objective?: Objective;
+  /** The campaign type it belongs to, e.g. "Search", "Performance Max". */
+  channel?: string;
   category: Category;
   severity: Severity;
   title: string;

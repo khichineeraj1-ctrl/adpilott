@@ -108,6 +108,9 @@ export function RecommendationCard({
             <SeverityPill severity={rec.severity} />
             <span className="text-[12px] text-ink-2">{rec.category}</span>
             {rec.platform && <PlatformBadge platform={rec.platform} />}
+            {(rec.channel ?? campaign?.channel) && (
+              <span className="rounded-full border border-line px-2 py-0.5 text-[11.5px] font-medium text-ink-2">{rec.channel ?? campaign?.channel}</span>
+            )}
             {status && (
               <span className="rounded-full bg-page px-2 py-0.5 text-[12px] text-ink-2">
                 {status === "applied" ? "Applied" : "Dismissed"}

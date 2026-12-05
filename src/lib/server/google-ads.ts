@@ -275,6 +275,12 @@ export interface Reports {
   keywords: Row[];
   /** Enabled responsive search ads over the last 30 days. */
   ads: Row[];
+  /** Performance Max asset groups over the last 30 days. */
+  assetGroups?: Row[];
+  /** Display / Video / Demand Gen placements over the last 30 days. */
+  placements?: Row[];
+  /** Video campaigns: views and impressions over the last 30 days. */
+  video?: Row[];
 }
 
 /** Pure mapping from raw API rows to the app's model. Kept separate from the network calls so it can be tested. */
@@ -391,6 +397,35 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
   }
   for (const e of entities.values()) e.keywordStats = e.keywordStats?.sort((a, b) => b.cost - a.cost).slice(0, 300);
 
+  for (const row of reports.assetGroups ?? []) {
+    const id = String(row.campaign?.id);
+    (ent(id).assetGroups ??= []).push({
+      name: String(row.assetGroup?.name ?? ""),
+      strength: (row.assetGroup?.adStrength as string | undefined) || undefined,
+      cost: Math.round(micros(row.metrics?.costMicros)),
+      conversions: Math.round(num(row.metrics?.conversions) * 10) / 10,
+      value: Math.round(num(row.metrics?.conversionsValue)),
+    });
+  }
+  for (const row of reports.placements ?? []) {
+    const id = String(row.campaign?.id);
+    const list = (ent(id).placements ??= []);
+    if (list.length >= 50) continue; // rows arrive costliest first
+    list.push({
+      name: String(row.detailPlacementView?.displayName || row.detailPlacementView?.targetUrl || row.detailPlacementView?.placement || ""),
+      type: title(String(row.detailPlacementView?.placementType ?? "")),
+      cost: Math.round(micros(row.metrics?.costMicros)),
+      clicks: num(row.metrics?.clicks),
+      impressions: num(row.metrics?.impressions),
+      conversions: Math.round(num(row.metrics?.conversions) * 10) / 10,
+    });
+  }
+  for (const row of reports.video ?? []) {
+    const views = num(row.metrics?.videoTrueviewViews ?? row.metrics?.videoViews);
+    const imps = num(row.metrics?.impressions);
+    if (imps > 0) sig(String(row.campaign?.id)).viewRate = Math.round((views / imps) * 1000) / 10;
+  }
+
   for (const row of reports.ads) {
     const ad = (row.adGroupAd?.ad ?? {}) as Record<string, unknown>;
     const rsa = (ad.responsiveSearchAd ?? {}) as { headlines?: { text?: string }[] };
@@ -487,7 +522,7 @@ async function fetchReports(token: string, account: GoogleAccount, from: string,
   // one (no search campaigns, say) should still sync.
   const optional = (gaql: string) => q(gaql).catch(() => [] as Row[]);
 
-  const [daily, impressionShare, searchTerms, keywords, ads] = await Promise.all([
+  const [daily, impressionShare, searchTerms, keywords, ads, assetGroups, placements, video] = await Promise.all([
     q(`SELECT campaign.id, campaign.name, campaign.status, campaign.resource_name, campaign.campaign_budget, campaign.bidding_strategy,
               campaign.advertising_channel_type, campaign.bidding_strategy_type,
               campaign.maximize_conversion_value.target_roas, campaign.target_roas.target_roas,
@@ -516,8 +551,24 @@ async function fetchReports(token: string, account: GoogleAccount, from: string,
               FROM ad_group_ad
               WHERE segments.date DURING LAST_30_DAYS AND ad_group_ad.status = 'ENABLED'
                 AND ad_group_ad.ad.type = 'RESPONSIVE_SEARCH_AD' AND campaign.status = 'ENABLED'`),
+    optional(`SELECT campaign.id, asset_group.name, asset_group.ad_strength,
+                     metrics.cost_micros, metrics.conversions, metrics.conversions_value
+              FROM asset_group
+              WHERE segments.date DURING LAST_30_DAYS AND asset_group.status = 'ENABLED'`),
+    optional(`SELECT campaign.id, detail_placement_view.display_name, detail_placement_view.placement,
+                     detail_placement_view.target_url, detail_placement_view.placement_type,
+                     metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions
+              FROM detail_placement_view
+              WHERE segments.date DURING LAST_30_DAYS AND metrics.cost_micros > 0
+              ORDER BY metrics.cost_micros DESC
+              LIMIT 1000`),
+    // The views metric was renamed in recent API versions; try the new name, then the old one.
+    q(`SELECT campaign.id, metrics.video_trueview_views, metrics.impressions FROM campaign
+       WHERE campaign.advertising_channel_type = 'VIDEO' AND segments.date DURING LAST_30_DAYS`)
+      .catch(() => optional(`SELECT campaign.id, metrics.video_views, metrics.impressions FROM campaign
+       WHERE campaign.advertising_channel_type = 'VIDEO' AND segments.date DURING LAST_30_DAYS`)),
   ]);
-  return { daily, impressionShare, searchTerms, keywords, ads };
+  return { daily, impressionShare, searchTerms, keywords, ads, assetGroups, placements, video };
 }
 
 const MAX_ACCOUNTS = 25;

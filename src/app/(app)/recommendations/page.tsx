@@ -19,12 +19,15 @@ const SEVERITIES: Severity[] = ["critical", "high", "medium", "opportunity"];
 function Inbox() {
   const params = useSearchParams();
   const { statuses } = useStore();
-  const { clients, recommendations } = useData();
+  const { clients, recommendations, getCampaign } = useData();
   const categories = [...new Set(recommendations.map((r) => r.category))].sort() as Category[];
   const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("open");
   const [client, setClient] = useState(params.get("client") ?? "all");
   const [platform, setPlatform] = useState<Platform | "all">("all");
   const [category, setCategory] = useState<Category | "all">("all");
+  const [channel, setChannel] = useState("all");
+  const channelOf = (r: (typeof recommendations)[number]) => r.channel ?? (r.campaignId ? getCampaign(r.campaignId)?.channel : undefined) ?? "Account-wide";
+  const channels = [...new Set(recommendations.map(channelOf))].sort((a, b) => (a === "Account-wide" ? 1 : b === "Account-wide" ? -1 : a.localeCompare(b)));
   const fromUrl = params.get("severity") as Severity | null;
   const [severity, setSeverity] = useState<Severity | "all">(fromUrl && SEVERITIES.includes(fromUrl) ? fromUrl : "all");
 
@@ -34,7 +37,8 @@ function Inbox() {
       inTab(r.id) &&
       (client === "all" || r.clientId === client) &&
       (platform === "all" || r.platform === platform) &&
-      (category === "all" || r.category === category),
+      (category === "all" || r.category === category) &&
+      (channel === "all" || channelOf(r) === channel),
   );
   const list = scoped.filter((r) => severity === "all" || r.severity === severity);
 
@@ -73,6 +77,10 @@ function Inbox() {
           <option value="all">All platforms</option>
           <option value="google">Google Ads</option>
           <option value="meta">Meta Ads</option>
+        </select>
+        <select aria-label="Campaign type" className={select} value={channel} onChange={(e) => setChannel(e.target.value)}>
+          <option value="all">All campaign types</option>
+          {channels.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         <select aria-label="Category" className={select} value={category} onChange={(e) => setCategory(e.target.value as Category | "all")}>
           <option value="all">All categories</option>

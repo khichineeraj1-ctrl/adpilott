@@ -460,27 +460,68 @@ function campaignRules(c: Campaign, client: Client, peers: Campaign[]): (Draft &
     });
   }
 
-  if (google && c.channel === "Search" && !c.target && util < 0.6 && t30.spend > 0 && c.dailyBudget > 0) {
-    const rankBound = (s.lostIsRank ?? 0) >= 40;
+  if (google && !c.target && util < 0.6 && t30.spend > 0 && c.dailyBudget > 0) {
+    const rankBound = c.channel === "Search" && (s.lostIsRank ?? 0) >= 40;
+    const byType: Record<string, { changes: Change[]; cause: string; actions: string[] }> = {
+      Search: rankBound
+        ? {
+            changes: [{ action: "Raise", item: /Manual/.test(c.bidStrategy) ? "Keyword max CPC bids" : "Bids", from: c.bidStrategy, to: "+15% on keywords with QS 6+", note: `Losing ${s.lostIsRank}% of impressions to ad rank` }],
+            cause: `it loses ${s.lostIsRank}% of impressions to ad rank: bids are too low or quality too weak to enter auctions`,
+            actions: ["Raise bids about 15% on keywords with quality score 6 or more.", "For keywords below 5, fix the ad copy and landing page first (see the quality recommendations)."],
+          }
+        : {
+            changes: [
+              { action: "Add", item: "Keywords", to: "Close variants and service names people search for (see search terms that converted)" },
+              { action: "Broaden", item: "Exact-match keywords", to: "Phrase match, with negatives in place" },
+              { action: "Check", item: "Location radius and ad schedule", to: "Not narrower than where customers come from" },
+            ],
+            cause: "it is not losing much to ad rank, so it is running out of searches: the keyword list or targeting is too narrow",
+            actions: ["Add keywords for every service and its common spellings.", "Move tight exact-match keywords to phrase match.", "Widen the location radius or ad schedule if they are restricted."],
+          },
+      "Performance Max": {
+        changes: [
+          { action: "Add", item: "Assets", to: "5+ images, 1+ video, 15 headlines per asset group" },
+          { action: "Broaden", item: "Audience signals and search themes", to: "Add customer lists, site visitors and 10+ search themes" },
+          { action: "Check", item: "Final URL expansion and location targeting", to: "On, and not narrower than the business serves" },
+        ],
+        cause: "Performance Max cannot find enough inventory: usually thin assets, narrow signals or tight location targeting",
+        actions: ["Fill every asset group with images, a video and all 15 headlines.", "Add audience signals (customer lists, visitors) and search themes.", "Check final URL expansion and location settings."],
+      },
+      Display: {
+        changes: [
+          { action: "Switch on", item: "Optimised targeting", to: "On, so Google can reach beyond the chosen audiences" },
+          { action: "Add", item: "Image sizes and responsive display ads", to: "All main sizes, square and landscape" },
+        ],
+        cause: "the audiences or placements chosen are too small to spend the budget",
+        actions: ["Turn on optimised targeting.", "Add more audience segments or remove restrictive placement lists.", "Make sure ads exist in all main image sizes."],
+      },
+      "Demand Gen": {
+        changes: [
+          { action: "Broaden", item: "Audiences", to: "Add lookalike segments (narrow → balanced) and optimised targeting" },
+          { action: "Add", item: "Creatives", to: "Video plus square and portrait images" },
+        ],
+        cause: "the audiences are too narrow or there are too few creatives for YouTube, Discover and Gmail",
+        actions: ["Widen lookalikes and switch on optimised targeting.", "Add video and portrait image creatives so every placement can serve."],
+      },
+      Video: {
+        changes: [
+          { action: "Broaden", item: "Audiences and placements", to: "Fewer exclusions; add custom segments" },
+          { action: "Add", item: "Video lengths", to: "6s bumper, 15s and 30s cuts" },
+        ],
+        cause: "the audience or inventory is too narrow for YouTube to spend the budget",
+        actions: ["Remove narrow placement lists and add custom segments.", "Add shorter cuts so more ad slots can be used."],
+      },
+    };
+    const plan = byType[c.channel] ?? { changes: [{ action: "Check", item: "Targeting and bids", to: "Wide enough to spend the budget" }], cause: "targeting or bids are too narrow", actions: ["Widen targeting or raise bids in small steps."] };
     out.push({
       rule: "underspend",
-      changes: rankBound
-        ? [{ action: "Raise", item: /Manual/.test(c.bidStrategy) ? "Keyword max CPC bids" : "Bids", from: c.bidStrategy, to: "+15% on keywords with QS 6+", note: `Losing ${s.lostIsRank}% of impressions to ad rank` }]
-        : [
-            { action: "Add", item: "Keywords", to: "Close variants and service names people search for (see search terms that converted)" },
-            { action: "Broaden", item: "Exact-match keywords", to: "Phrase match, with negatives in place" },
-            { action: "Check", item: "Location radius and ad schedule", to: "Not narrower than where patients or customers come from" },
-          ],
-      category: rankBound ? "Bidding" : "Keywords",
+      changes: plan.changes,
+      category: rankBound ? "Bidding" : c.channel === "Search" ? "Keywords" : "Audience",
       severity: "medium",
       title: `Spends only ${pct(util * 100, 0)} of its ${money(c.dailyBudget)} daily budget`,
-      diagnosis: rankBound
-        ? `The campaign spends ${money(t7.spend / 7)} a day of ${money(c.dailyBudget)} and loses ${s.lostIsRank}% of impressions to ad rank: it is bidding too low or quality is too weak to enter auctions.`
-        : `The campaign spends ${money(t7.spend / 7)} a day of ${money(c.dailyBudget)} without losing much to ad rank, so it is running out of searches to show on: the keyword list or targeting is too narrow.`,
-      why: "Unspent budget is approved money not working, and the client sees fewer leads than they paid for. The fix depends on whether auctions are being lost (bids, quality) or never entered (keywords, targeting).",
-      actions: rankBound
-        ? ["Raise bids about 15% on keywords with quality score 6 or more.", "For keywords below 5, fix the ad copy and landing page first (see the quality recommendations)."]
-        : ["Add keywords for every service and its common spellings.", "Move tight exact-match keywords to phrase match.", "Widen the location radius or ad schedule if they are restricted."],
+      diagnosis: `The campaign spends ${money(t7.spend / 7)} a day of ${money(c.dailyBudget)}; ${plan.cause}.`,
+      why: "Unspent budget is approved money not working, and the client sees fewer results than they paid for. The fix depends on what is limiting delivery for this campaign type.",
+      actions: plan.actions,
       watch: "Daily spend should reach 85% of budget within a week without cost per result rising more than 15%.",
       impact: `≈ ${money(c.dailyBudget * (1 - util) * 30)} / month of budget put to work`,
       impactValue: c.dailyBudget * (1 - util) * 30 * 0.4,
@@ -488,9 +529,120 @@ function campaignRules(c: Campaign, client: Client, peers: Campaign[]): (Draft &
       effort: "30 min",
       evidence: [
         { label: "Budget used (7d)", value: pct(util * 100, 0) },
-        { label: "Lost IS (rank)", value: s.lostIsRank !== undefined ? `${s.lostIsRank}%` : "–" },
-        { label: "Lost IS (budget)", value: s.lostIsBudget !== undefined ? `${s.lostIsBudget}%` : "–" },
+        ...(c.channel === "Search" ? [{ label: "Lost IS (rank)", value: s.lostIsRank !== undefined ? `${s.lostIsRank}%` : "–" }] : []),
       ],
+    });
+  }
+
+  // --- 5f. Performance Max: asset group strength and coverage.
+  const groupsPm = c.entities?.assetGroups ?? [];
+  if (google && c.channel === "Performance Max" && groupsPm.length) {
+    const changes: Change[] = [];
+    for (const g of groupsPm.filter((g) => g.strength === "POOR" || g.strength === "AVERAGE").sort((a, b) => b.cost - a.cost)) {
+      changes.push({ action: "Add assets", item: `Asset group "${g.name}"`, from: `Ad strength ${STRENGTH[g.strength!]}`, to: "Excellent: 15 headlines, 5 long headlines, 5+ images, 1+ video", note: `${money(g.cost)} · ${g.conversions} conv.` });
+    }
+    const cpaPm = t30.conversions > 0 ? t30.spend / t30.conversions : 0;
+    for (const g of groupsPm.filter((g) => g.conversions === 0 && cpaPm > 0 && g.cost >= cpaPm * 2)) {
+      changes.push({ action: "Pause or rework", item: `Asset group "${g.name}"`, from: `${money(g.cost)} with 0 conversions`, to: "Paused, or new assets and a better-matched final URL" });
+    }
+    if (groupsPm.length === 1 && t30.spend >= 20000) {
+      changes.push({ action: "Add asset groups", item: c.name, from: "1 asset group for everything", to: "One asset group per product category or service, each with its own landing page" });
+    }
+    if (changes.length) {
+      out.push({
+        rule: "pmax-assets",
+        changes,
+        category: "Creative",
+        severity: changes.some((ch) => ch.action === "Pause or rework") ? "high" : "medium",
+        title: `Performance Max asset groups need work`,
+        diagnosis: `${groupsPm.length} asset group${groupsPm.length > 1 ? "s" : ""} checked. Weak ad strength limits where Performance Max can show, and one asset group for many products means one message for every audience.`,
+        why: "Performance Max builds ads from your assets for Search, YouTube, Display, Discover, Gmail and Maps. Missing images or videos lock it out of placements, and Google fills gaps with auto-generated assets you do not control.",
+        actions: [
+          "Bring every asset group to Good or Excellent ad strength: all headline slots, 5+ images in square and landscape, and at least one real video.",
+          "Split by product category or service so each asset group has matching assets, signals and a landing page.",
+          "Pause asset groups that spend twice the campaign's cost per result without converting.",
+        ],
+        watch: "Ad strength updates immediately; judge results after 2–3 weeks of learning.",
+        impact: "Wider reach and better-matched ads",
+        impactValue: t30.spend * 0.12,
+        confidence: "Medium",
+        effort: "Half a day",
+        evidence: [
+          { label: "Asset groups", value: String(groupsPm.length) },
+          { label: "Poor / average strength", value: String(groupsPm.filter((g) => g.strength === "POOR" || g.strength === "AVERAGE").length) },
+        ],
+      });
+    }
+  }
+
+  // --- 5g. Display, Video and Demand Gen: placements that spend without converting.
+  const places = c.entities?.placements ?? [];
+  if (google && places.length && t30.spend > 0) {
+    const cpaP = t30.conversions > 0 ? t30.spend / t30.conversions : Infinity;
+    const avgCtr = ctrOf({ clicks: sum(places, (p) => p.clicks), impressions: sum(places, (p) => p.impressions) });
+    const bad = places
+      .filter((p) => p.conversions === 0 && p.cost >= Math.max(300, Math.min(cpaP, t30.spend * 0.05)))
+      .map((p) => ({ p, accidental: /app/i.test(p.type) || (avgCtr > 0 && ctrOf(p) > avgCtr * 3) }))
+      .sort((a, b) => b.p.cost - a.p.cost)
+      .slice(0, 10);
+    const lost = sum(bad, (b) => b.p.cost);
+    if (bad.length && lost >= t30.spend * 0.05) {
+      out.push({
+        rule: "placements",
+        changes: bad.map(({ p, accidental }) => ({
+          action: "Exclude placement",
+          item: p.name,
+          from: `${p.type} · CTR ${pct(ctrOf(p) * 100, 2)}`,
+          to: "Excluded",
+          note: `${accidental ? "Likely accidental clicks · " : ""}${money(p.cost)} · ${p.clicks} clicks · 0 conversions`,
+        })),
+        category: "Audience",
+        severity: lost >= t30.spend * 0.2 ? "high" : "medium",
+        title: `${money(lost)} went to ${bad.length} placement${bad.length > 1 ? "s" : ""} that never converted`,
+        diagnosis: `Over 30 days, ${pct((lost / t30.spend) * 100, 0)} of this campaign's spend went to the sites, apps and channels listed, with no conversions. Mobile apps and placements with unusually high CTR usually mean accidental taps.`,
+        why: `${c.channel} campaigns buy across millions of sites and apps. Without exclusions, a few low-quality placements can take a large share of the budget and teach the bidder the wrong audience.`,
+        actions: [
+          "Exclude the placements listed at campaign level (or in an account-level exclusion list).",
+          "Exclude the 'Mobile app' category if apps keep appearing here.",
+          "Review the placement report monthly.",
+        ],
+        watch: "Cost per result should improve within two weeks with similar conversion volume.",
+        impact: `≈ ${money(lost * 0.8)} / month redirected`,
+        impactValue: lost * 0.8,
+        confidence: "High",
+        effort: "15 min",
+        evidence: [
+          { label: "Spend on these (30d)", value: money(lost) },
+          { label: "Share of spend", value: pct((lost / t30.spend) * 100, 0) },
+        ],
+      });
+    }
+  }
+
+  // --- 5h. Video: are people watching?
+  if (google && c.channel === "Video" && s.viewRate !== undefined && s.viewRate < 15 && t30.impressions >= 5000) {
+    out.push({
+      rule: "video-view-rate",
+      changes: [
+        { action: "Re-cut", item: "First 5 seconds of each video", from: `${s.viewRate}% view rate`, to: "Brand, product and offer shown before the skip button" },
+        { action: "Add", item: "Shorter cuts", to: "6s bumper and 15s versions" },
+      ],
+      category: "Creative",
+      severity: "medium",
+      title: `Only ${s.viewRate}% of people watch the video ad`,
+      diagnosis: `${s.viewRate}% of impressions became views over 30 days. Skippable in-stream ads usually reach 15–30%.`,
+      why: "A low view rate means most people skip before the message lands. Each view also costs more because YouTube rewards ads that people choose to watch.",
+      actions: [
+        "Show the brand and the main benefit in the first 5 seconds.",
+        "Add captions: many people watch on mute.",
+        "Test 6s and 15s versions alongside the long cut.",
+      ],
+      watch: "View rate above 20% and lower cost per view within two weeks.",
+      impact: "More of the audience sees the message",
+      impactValue: t30.spend * 0.15,
+      confidence: "Medium",
+      effort: "Video re-edit",
+      evidence: [{ label: "View rate (30d)", value: `${s.viewRate}%` }],
     });
   }
 
@@ -1217,6 +1369,23 @@ function clientRules(client: Client, list: Campaign[]): (Draft & { rule: string 
 
 const SEVERITY_WEIGHT: Record<Severity, number> = { critical: 4, high: 3, medium: 2, opportunity: 1 };
 
+/**
+ * Which checks belong to each Google campaign type. A Search campaign is read
+ * for keywords, quality score and ads; Performance Max for assets and brand
+ * leakage; Display, Demand Gen and Video for placements and creative. Checks
+ * that do not fit a type are never shown for it.
+ */
+const COMMON = ["tracking", "g-scale", "target-throttle", "below-target", "budget-capped", "underspend", "add-target", "too-little-data"];
+export const PLAYBOOK: Record<string, string[]> = {
+  Search: [...COMMON, "negatives", "relevant-no-conversions", "rank-quality", "rank-bid", "bid-strategy-upgrade", "ad-copy", "landing-page", "structure"],
+  "Performance Max": [...COMMON, "pmax-brand", "pmax-assets"],
+  Shopping: [...COMMON, "bid-strategy-upgrade"],
+  Display: [...COMMON, "placements", "lpv", "bid-strategy-upgrade"],
+  "Demand Gen": [...COMMON, "placements", "lpv"],
+  Video: [...COMMON, "placements", "video-view-rate", "lpv"],
+};
+const fits = (c: Campaign, rule: string) => c.platform !== "google" || (PLAYBOOK[c.channel] ?? COMMON).includes(rule);
+
 export function buildRecommendations({ clients, campaigns }: { clients: Client[]; campaigns: Campaign[] }): Recommendation[] {
   const all: Recommendation[] = [];
   for (const client of clients) {
@@ -1231,7 +1400,8 @@ export function buildRecommendations({ clients, campaigns }: { clients: Client[]
     if (!client) continue;
     for (const r of campaignRules(c, client, campaigns.filter((p) => p.clientId === c.clientId && p.status !== "Paused"))) {
       const { rule, ...rest } = r;
-      all.push({ ...rest, id: `${c.id}:${rule}`, clientId: c.clientId, campaignId: c.id, platform: c.platform, objective: c.objective });
+      if (!fits(c, rule)) continue;
+      all.push({ ...rest, id: `${c.id}:${rule}`, clientId: c.clientId, campaignId: c.id, platform: c.platform, objective: c.objective, channel: c.channel });
     }
   }
   return all.sort(
