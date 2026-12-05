@@ -167,15 +167,15 @@ export function CampaignTable({
                   onMouseLeave={() => onHover(null)}
                   className={`group relative border-b border-line transition-colors last:border-b-0 ${hovered === c.id ? "bg-brand-soft/40" : ""}`}
                 >
-                  <td className={`sticky left-0 z-10 min-w-[260px] py-3 pl-5 pr-3 transition-colors ${hovered === c.id ? "bg-[#f3f7fe]" : "bg-surface"}`}>
+                  <td className={`sticky left-0 z-10 min-w-[280px] py-3 pl-5 pr-3 transition-colors ${hovered === c.id ? "bg-[#f3f7fe]" : "bg-surface"}`}>
                     <Link href={`/clients/${c.clientId}/campaigns/${c.id}`} className="font-medium text-ink after:absolute after:inset-0 group-hover:text-brand">
                       {c.name}
                     </Link>
-                    <div className="mt-0.5 flex items-center gap-2 text-[12px] text-ink-2">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-2">
                       <PlatformBadge platform={c.platform} short />
-                      <span>· {c.channel}</span>
-                      <span className="flex items-center gap-1">
-                        · <span className={`h-1.5 w-1.5 rounded-full ${STATUS_TONE[c.status]}`} /> {c.status}
+                      <span className="whitespace-nowrap">· {c.channel}</span>
+                      <span className="flex items-center gap-1 whitespace-nowrap">
+                        · <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_TONE[c.status]}`} /> {c.status}
                       </span>
                     </div>
                   </td>
@@ -188,7 +188,7 @@ export function CampaignTable({
                     return (
                       <td key={col.key} className={`num whitespace-nowrap px-3 py-3 text-right ${col.key === key ? "font-semibold" : ""}`}>
                         {empty ? <span className="text-ink-3">–</span> : formatMetric(col.key, val)}
-                        {col.key === key && <Delta value={delta} higherIsBetter={METRICS[key].higherIsBetter} />}
+                        {col.key === key && !empty && <Delta value={delta} higherIsBetter={METRICS[key].higherIsBetter} />}
                       </td>
                     );
                   })}

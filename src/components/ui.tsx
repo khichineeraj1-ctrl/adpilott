@@ -131,7 +131,7 @@ export function DateRange() {
 
 export function PlatformBadge({ platform, short = false }: { platform: Platform; short?: boolean }) {
   return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] text-ink-2">
+    <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-ink-2 ${short ? "" : "text-[13px]"}`}>
       <span className={`h-2 w-2 rounded-full ${platform === "google" ? "bg-google" : "bg-meta"}`} />
       {platform === "google" ? (short ? "Google" : "Google Ads") : short ? "Meta" : "Meta Ads"}
     </span>
