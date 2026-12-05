@@ -3,7 +3,10 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Check, ChevronDown, CircleAlert, CircleCheck, LoaderCircle, RotateCcw, X, Zap } from "lucide-react";
+import {
+  ArrowRight, Ban, Check, ChevronDown, CircleAlert, CircleCheck, Clock, Eye, Gauge, GitBranch, Lightbulb, ListChecks, LoaderCircle,
+  Pencil, Plus, Repeat, RotateCcw, ShieldCheck, TrendingDown, TrendingUp, Wrench, X, Zap, type LucideIcon,
+} from "lucide-react";
 import { canApply } from "@/lib/apply";
 import { setRecStatus, useStore } from "@/lib/store";
 import type { Recommendation } from "@/lib/types";
@@ -128,9 +131,16 @@ export function RecommendationCard({
 
       {open && (
         <div className="border-t border-line px-5 pb-5 pt-4">
-          <div className="mb-4 sm:hidden">
-            <div className="text-[12px] text-ink-3">Estimated impact</div>
-            <div className="num text-[13px] font-medium">{rec.impact}</div>
+          <div className="mb-5 flex items-start gap-3 rounded-xl bg-gradient-to-r from-brand-soft to-transparent px-4 py-3">
+            <Lightbulb size={18} className="mt-0.5 shrink-0 text-brand" />
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-medium leading-relaxed">{firstSentence(rec.diagnosis)}</p>
+              <div className="mt-2 flex flex-wrap gap-2 text-[12px]">
+                <Chip Icon={TrendingUp}>{rec.impact}</Chip>
+                <Chip Icon={Clock}>{rec.effort}</Chip>
+                <Chip Icon={Gauge}>{rec.confidence} confidence</Chip>
+              </div>
+            </div>
           </div>
 
           {rec.changes.length > 0 && (
@@ -138,57 +148,64 @@ export function RecommendationCard({
               <h4 className="mb-2 text-[12px] font-semibold uppercase tracking-wider text-ink-3">
                 Exact changes · {rec.changes.filter((c) => !isPassive(c.action)).length}
               </h4>
-              <div className="overflow-x-auto rounded-lg border border-line">
-                <table className="w-full min-w-[640px] text-[13px]">
-                  <tbody>
-                    {rows.map(({ change, allowed }, i) => {
-                      const result = results[i];
-                      return (
-                        <tr key={i} className="border-b border-line align-top last:border-b-0">
-                          <td className="w-9 py-2.5 pl-3">
-                            {result?.ok ? (
-                              <CircleCheck size={16} className="mt-0.5 text-good" aria-label="Applied" />
-                            ) : allowed.ok && !readOnly ? (
-                              <input
-                                type="checkbox"
-                                aria-label={`Include: ${change.action} ${change.item}`}
-                                className="mt-0.5 h-4 w-4 accent-[var(--color-brand)]"
-                                checked={picked.has(i)}
-                                disabled={busy || Boolean(status)}
-                                onChange={() => toggle(i)}
-                              />
-                            ) : null}
-                          </td>
-                          <td className="py-2.5 pr-4">
-                            <span className="font-medium">{change.action}</span>{" "}
-                            <span>{change.item}</span>
-                            {change.note && <div className="num mt-0.5 text-[12px] text-ink-2">{change.note}</div>}
-                            {result && !result.ok && <div className="mt-0.5 text-[12px] text-bad">Failed: {result.message}</div>}
-                          </td>
-                          <td className="num py-2.5 pr-4">
-                            <span className="inline-flex flex-wrap items-center gap-1.5">
-                              {change.from && <span className="text-ink-2">{change.from}</span>}
-                              {change.from && change.to && <ArrowRight size={13} className="text-ink-3" />}
-                              {change.to && <span className="font-medium">{change.to}</span>}
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap py-2.5 pr-3 text-right">
-                            {allowed.ok ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 text-[11.5px] font-medium text-brand">
-                                <Zap size={11} /> Applies from here
-                              </span>
-                            ) : (
-                              <span className="rounded-full bg-page px-2 py-0.5 text-[11.5px] text-ink-2">
-                                {isPassive(change.action) ? "No change" : allowed.reason === "Manual" ? "By hand" : allowed.reason}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <ul className="space-y-2">
+                {rows.map(({ change, allowed }, i) => {
+                  const result = results[i];
+                  const v = verb(change.action);
+                  const passive = isPassive(change.action);
+                  return (
+                    <li
+                      key={i}
+                      className={`group flex items-start gap-3 rounded-xl border p-3 transition-all hover:-translate-y-px hover:shadow-[0_6px_16px_-10px_rgb(31_35_40/0.35)] ${
+                        passive ? "border-good/25 bg-good-soft/40" : "border-line bg-surface"
+                      }`}
+                    >
+                      <div className="pt-1">
+                        {result?.ok ? (
+                          <CircleCheck size={16} className="text-good" aria-label="Applied" />
+                        ) : allowed.ok && !readOnly ? (
+                          <input
+                            type="checkbox"
+                            aria-label={`Include: ${change.action} ${change.item}`}
+                            className="h-4 w-4 accent-[var(--color-brand)]"
+                            checked={picked.has(i)}
+                            disabled={busy || Boolean(status)}
+                            onChange={() => toggle(i)}
+                          />
+                        ) : null}
+                      </div>
+                      <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${v.tone} transition-transform group-hover:scale-110`}>
+                        <v.Icon size={16} />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13.5px] leading-snug">
+                          <span className="font-semibold">{change.action}</span> <span className="text-ink">{change.item}</span>
+                        </div>
+                        {(change.from || change.to) && (
+                          <div className="num mt-1.5 flex flex-wrap items-center gap-1.5 text-[12.5px]">
+                            {change.from && <span className="rounded-md bg-page px-2 py-0.5 text-ink-2 line-through decoration-ink-3/40">{change.from}</span>}
+                            {change.from && change.to && <ArrowRight size={13} className="text-ink-3" />}
+                            {change.to && <span className={`rounded-md px-2 py-0.5 font-medium ${passive ? "bg-good-soft text-good" : "bg-brand-soft text-brand"}`}>{change.to}</span>}
+                          </div>
+                        )}
+                        {change.note && <div className="num mt-1 text-[12px] text-ink-3">{change.note}</div>}
+                        {result && !result.ok && <div className="mt-1 text-[12px] text-bad">Failed: {result.message}</div>}
+                      </div>
+                      <div className="shrink-0 pt-0.5">
+                        {allowed.ok ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 text-[11.5px] font-medium text-brand">
+                            <Zap size={11} /> Applies from here
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-page px-2 py-0.5 text-[11.5px] text-ink-2">
+                            {passive ? "No change" : allowed.reason === "Manual" ? "By hand" : allowed.reason}
+                          </span>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
 
               {error && (
                 <p role="alert" className="mt-2 flex items-start gap-1.5 text-[12.5px] text-bad">
@@ -226,35 +243,13 @@ export function RecommendationCard({
             </section>
           )}
 
-          <div className="mb-4 flex flex-wrap gap-2">
+          <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
             {rec.evidence.map((e) => (
-              <div key={e.label} className="rounded-lg border border-line bg-page px-3 py-2">
-                <div className="text-[11.5px] text-ink-2">{e.label}</div>
-                <div className="num text-[14px] font-semibold">{e.value}</div>
-              </div>
+              <Stat key={e.label} label={e.label} value={e.value} />
             ))}
           </div>
 
-          <div className="grid gap-x-10 gap-y-5 lg:grid-cols-2">
-            <div className="space-y-4">
-              <Block title="What we see">{rec.diagnosis}</Block>
-              <Block title="Why it matters">{rec.why}</Block>
-            </div>
-            <div className="space-y-4">
-              <div>
-                <h4 className="mb-1.5 text-[12px] font-semibold uppercase tracking-wider text-ink-3">How to do it</h4>
-                <ol className="space-y-2">
-                  {rec.actions.map((a, i) => (
-                    <li key={i} className="flex gap-2.5 text-[13.5px] leading-relaxed">
-                      <span className="num mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-brand-soft text-[11px] font-semibold text-brand">{i + 1}</span>
-                      <span>{a}</span>
-                    </li>
-                  ))}
-                </ol>
-              </div>
-              <Block title="What to watch afterwards">{rec.watch}</Block>
-            </div>
-          </div>
+          <Details rec={rec} />
 
           <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-3 border-t border-line pt-4">
             {readOnly ? null : status ? (
@@ -287,8 +282,6 @@ export function RecommendationCard({
                 </button>
               </>
             )}
-            <span className="text-[12.5px] text-ink-2">Confidence: <b className="font-medium text-ink">{rec.confidence}</b></span>
-            <span className="text-[12.5px] text-ink-2">Effort: <b className="font-medium text-ink">{rec.effort}</b></span>
             {campaign && showContext && (
               <Link href={`/clients/${rec.clientId}/campaigns/${campaign.id}`} className="ml-auto text-[13px] font-medium text-brand hover:underline">
                 Open campaign
@@ -301,11 +294,139 @@ export function RecommendationCard({
   );
 }
 
-function Block({ title, children }: { title: string; children: React.ReactNode }) {
+/** Icon and colour for a change, from its verb. */
+function verb(action: string): { Icon: LucideIcon; tone: string } {
+  const a = action.toLowerCase();
+  if (/^(keep|hold)/.test(a)) return { Icon: ShieldCheck, tone: "bg-good-soft text-good" };
+  if (/negative|pause|exclude|lower|cut/.test(a)) return { Icon: a.startsWith("lower") ? TrendingDown : Ban, tone: "bg-bad-soft text-bad" };
+  if (/raise|increase|broaden|scale/.test(a)) return { Icon: TrendingUp, tone: "bg-good-soft text-good" };
+  if (/rewrite|headline|ad strength|re-cut/.test(a)) return { Icon: Pencil, tone: "bg-[#f3e8fd] text-[#8430ce]" };
+  if (/split|move|merge|one campaign/.test(a)) return { Icon: GitBranch, tone: "bg-warn-soft text-warn" };
+  if (/switch|consider/.test(a)) return { Icon: Repeat, tone: "bg-brand-soft text-brand" };
+  if (/fix|check|landing/.test(a)) return { Icon: Wrench, tone: "bg-warn-soft text-warn" };
+  if (/add/.test(a)) return { Icon: Plus, tone: "bg-brand-soft text-brand" };
+  return { Icon: Zap, tone: "bg-brand-soft text-brand" };
+}
+
+/** The opening of the diagnosis: its first sentence, or two when the first is only a few words. */
+const firstSentence = (text: string) => {
+  // Split only where a full stop is followed by a space, so "₹6.3L" and "2.15x" stay whole.
+  const sentences = text.split(/(?<=[.!?])\s+/);
+  const lead = sentences[0].trim();
+  return (lead.length < 60 && sentences[1] ? `${lead} ${sentences[1].trim()}` : lead).trim();
+};
+
+function Chip({ Icon, children }: { Icon: LucideIcon; children: React.ReactNode }) {
   return (
-    <div>
-      <h4 className="mb-1.5 text-[12px] font-semibold uppercase tracking-wider text-ink-3">{title}</h4>
-      <p className="text-[13.5px] leading-relaxed">{children}</p>
+    <span className="num inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-ink-2">
+      <Icon size={13} className="text-brand" /> {children}
+    </span>
+  );
+}
+
+/** One piece of evidence; percentages get a small bar so they read at a glance. */
+function Stat({ label, value }: { label: string; value: string }) {
+  const m = value.match(/^(-?\d+(?:\.\d+)?)%/);
+  const pctValue = m ? Math.max(0, Math.min(100, Number(m[1]))) : null;
+  return (
+    <div className="rounded-xl border border-line bg-page px-3 py-2.5 transition-colors hover:border-line-strong hover:bg-surface">
+      <div className="text-[11.5px] leading-tight text-ink-2">{label}</div>
+      <div className="num mt-1 text-[16px] font-semibold tracking-tight">{value}</div>
+      {pctValue !== null && (
+        <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line">
+          <div className="h-full rounded-full bg-brand transition-[width] duration-700" style={{ width: `${pctValue}%` }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+type TabKey = "steps" | "why" | "after";
+
+/** The explanation, split into tabs so only one part is on screen at a time. Steps can be ticked off. */
+function Details({ rec }: { rec: Recommendation }) {
+  const [tab, setTab] = useState<TabKey>("steps");
+  const [done, setDone] = useState<Set<number>>(new Set());
+  const tabs: { key: TabKey; label: string; Icon: LucideIcon }[] = [
+    { key: "steps", label: `Steps · ${done.size}/${rec.actions.length}`, Icon: ListChecks },
+    { key: "why", label: "Why", Icon: Lightbulb },
+    { key: "after", label: "Afterwards", Icon: Eye },
+  ];
+  const flip = (i: number) =>
+    setDone((prev) => {
+      const next = new Set(prev);
+      if (next.has(i)) next.delete(i);
+      else next.add(i);
+      return next;
+    });
+
+  return (
+    <div className="rounded-xl border border-line">
+      <div role="tablist" className="flex gap-1 border-b border-line p-1.5">
+        {tabs.map(({ key, label, Icon }) => (
+          <button
+            key={key}
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
+              tab === key ? "bg-brand-soft text-brand" : "text-ink-2 hover:bg-page hover:text-ink"
+            }`}
+          >
+            <Icon size={14} /> {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="p-4">
+        {tab === "steps" && (
+          <>
+            <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-line">
+              <div className="h-full rounded-full bg-good transition-[width] duration-500" style={{ width: `${(done.size / Math.max(1, rec.actions.length)) * 100}%` }} />
+            </div>
+            <ol className="space-y-1">
+              {rec.actions.map((a, i) => (
+                <li key={i}>
+                  <button
+                    onClick={() => flip(i)}
+                    aria-pressed={done.has(i)}
+                    className="flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left text-[13.5px] leading-relaxed transition-colors hover:bg-page"
+                  >
+                    <span
+                      className={`num mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full text-[11px] font-semibold transition-colors ${
+                        done.has(i) ? "bg-good text-white" : "bg-brand-soft text-brand"
+                      }`}
+                    >
+                      {done.has(i) ? <Check size={12} /> : i + 1}
+                    </span>
+                    <span className={done.has(i) ? "text-ink-3 line-through" : ""}>{a}</span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
+        {tab === "why" && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <div className="mb-1 text-[12px] font-semibold uppercase tracking-wider text-ink-3">What we see</div>
+              <p className="text-[13.5px] leading-relaxed">{rec.diagnosis}</p>
+            </div>
+            <div>
+              <div className="mb-1 text-[12px] font-semibold uppercase tracking-wider text-ink-3">Why it matters</div>
+              <p className="text-[13.5px] leading-relaxed">{rec.why}</p>
+            </div>
+          </div>
+        )}
+        {tab === "after" && (
+          <div className="flex items-start gap-3">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-good-soft text-good">
+              <Eye size={16} />
+            </span>
+            <p className="text-[13.5px] leading-relaxed">{rec.watch}</p>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

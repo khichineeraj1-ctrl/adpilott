@@ -1,6 +1,26 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "adpilot", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"], "port": 3000 }
+    {
+      "name": "adpilot",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
+      "port": 3000
+    },
+    {
+      "name": "adpilot-demo",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "GOOGLE_ADS_CLIENT_ID=",
+        "GOOGLE_ADS_CLIENT_SECRET=",
+        "npm",
+        "run",
+        "dev"
+      ],
+      "port": 3000
+    }
   ]
 }
