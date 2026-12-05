@@ -6,6 +6,7 @@ import { CreditCard, History, LayoutDashboard, Lightbulb, LogOut, Plug, Settings
 import { shortDate } from "@/lib/metrics";
 import { healthScore } from "@/lib/recommendations";
 import { useData, useOpenRecs } from "./DataProvider";
+import { Logo } from "./Logo";
 
 export function Sidebar() {
   const path = usePathname();
@@ -24,9 +25,8 @@ export function Sidebar() {
 
   return (
     <aside className="border-b border-line bg-surface lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 lg:overflow-y-auto lg:border-b-0 lg:border-r">
-      <div className="flex items-center gap-2 px-5 py-4">
-        <span className="grid h-7 w-7 place-items-center rounded-full bg-brand text-[13px] font-bold text-white">A</span>
-        <span className="text-[18px] font-medium tracking-tight">AdPilot</span>
+      <div className="px-5 py-4">
+        <Logo size="sm" />
       </div>
 
       <nav className="flex gap-1 overflow-x-auto px-3 pb-3 lg:block lg:space-y-0.5 lg:overflow-visible">
