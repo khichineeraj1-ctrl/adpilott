@@ -1,5 +1,6 @@
 import { HISTORY_DAYS, type Dataset } from "../data";
 import { canApply } from "../apply";
+import { brandTokens, isBrandTerm } from "../brand";
 import { buildRecommendations } from "../recommendations";
 import type { Campaign, Change, ChangeOp, Client, DayMetrics, Entities, Objective, Signals } from "../types";
 import { canSee, getTeam, getUser, getUsers, isOnTeam, roleOf, updateUser, upsertUser, type Viewer } from "./auth";
@@ -317,6 +318,7 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
 
   // Search terms arrive per ad group; add them up per campaign, then keep the
   // costliest ones that never converted so recommendations can name them.
+  const brand = brandTokens(account.name);
   const byTerm = new Map<string, Map<string, { cost: number; clicks: number; conversions: number }>>();
   for (const row of reports.searchTerms) {
     const id = String(row.campaign?.id);
@@ -330,7 +332,8 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
   for (const [id, terms] of byTerm) {
     const all = [...terms].map(([term, t]) => ({ term, ...t }));
     const cost = all.reduce((a, t) => a + t.cost, 0);
-    const wasted = all.filter((t) => t.conversions === 0);
+    // Brand searches with no conversion are not waste: blocking them hands the clicks to competitors.
+    const wasted = all.filter((t) => t.conversions === 0 && !isBrandTerm(t.term, brand));
     if (cost > 0) sig(id).wastedSearchPct = Math.round((wasted.reduce((a, t) => a + t.cost, 0) / cost) * 100);
     ent(id).searchTerms = wasted
       .filter((t) => t.term)

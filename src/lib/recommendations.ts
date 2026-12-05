@@ -1,3 +1,4 @@
+import { brandTokens, isBrandTerm } from "./brand";
 import { metric, money, pacing, pct, shortDate, totals } from "./metrics";
 import type { Campaign, Change, Client, Recommendation, Severity } from "./types";
 
@@ -48,9 +49,10 @@ function targetChange(c: Campaign, to: number, note?: string): Change {
   };
 }
 
-function negativeChanges(c: Campaign): Change[] {
+function negativeChanges(c: Campaign, client: Client): Change[] {
+  const brand = brandTokens(client.name);
   return (c.entities?.searchTerms ?? [])
-    .filter((t) => t.conversions === 0)
+    .filter((t) => t.conversions === 0 && !isBrandTerm(t.term, brand))
     .sort((a, b) => b.cost - a.cost)
     .slice(0, 10)
     .map((t) => ({
@@ -275,12 +277,14 @@ function campaignRules(c: Campaign, client: Client): (Draft & { rule: string })[
     });
   }
 
-  // --- 4. Search waste.
-  if ((s.wastedSearchPct ?? 0) >= 15) {
+  // --- 4. Search waste. Skipped when every listed term turns out to be the brand
+  // (data synced before brand terms were left out of the waste figure).
+  const negatives = negativeChanges(c, client);
+  if ((s.wastedSearchPct ?? 0) >= 15 && !(c.entities?.searchTerms?.length && !negatives.length)) {
     const saved = t30.spend * (s.wastedSearchPct! / 100) * 0.7;
     out.push({
       rule: "negatives",
-      changes: negativeChanges(c),
+      changes: negatives,
       category: "Keywords",
       severity: "medium",
       title: `${s.wastedSearchPct}% of spend goes to search terms that never convert`,
