@@ -1,4 +1,4 @@
-import { isBrandTerm, within, words } from "./brand";
+import { isBrandTerm, isGenericWord, within, words } from "./brand";
 
 /**
  * Reading search terms and keywords the way a person would: which words carry
@@ -63,6 +63,8 @@ export function sameWord(a: string, b: string) {
   const k = Math.min(a.length, b.length, 5);
   if (k < 4) return false;
   if (a.startsWith(b.slice(0, k)) || b.startsWith(a.slice(0, k))) return true;
+  // A one-letter slip, but not in the first letters: "gyno"/"gyne" match, "root"/"toot" do not.
+  if (a.slice(0, k - 1 >= 4 ? 1 : 3) !== b.slice(0, k - 1 >= 4 ? 1 : 3)) return false;
   return within(a.slice(0, k), b.slice(0, k), 1);
 }
 
@@ -102,7 +104,15 @@ export function themes<K extends { text: string; cost: number }>(keywords: K[], 
   const out: { name: string; keywords: K[]; cost: number }[] = [];
   const brandKws = keywords.filter((k) => isBrandTerm(k.text, brand));
   if (brandKws.length) out.push({ name: "brand", keywords: brandKws, cost: brandKws.reduce((a, k) => a + k.cost, 0) });
-  let left = keywords.filter((k) => !brandKws.includes(k)).map((k) => ({ k, ws: contentWords(k.text, brand) }));
+  // A business word ("dental", "hospital") names a theme only when a keyword has nothing more specific,
+  // so "dental implants" groups under implants rather than under dental.
+  let left = keywords
+    .filter((k) => !brandKws.includes(k))
+    .map((k) => {
+      const all = contentWords(k.text, brand);
+      const specific = all.filter((w) => !isGenericWord(w));
+      return { k, ws: specific.length ? specific : all };
+    });
   while (left.length) {
     const weight = new Map<string, number>();
     for (const { k, ws } of left) for (const w of new Set(ws)) weight.set(w, (weight.get(w) ?? 0) + k.cost + 1);
@@ -119,9 +129,22 @@ export function themes<K extends { text: string; cost: number }>(keywords: K[], 
   return out.sort((a, b) => b.cost - a.cost);
 }
 
-/** A readable label for a theme: its most common keyword wording rather than the stem. */
+/** A readable label for a theme: the two-word phrase most of its keywords share ("Root canal"), else its most common keyword wording. */
 export function themeLabel(t: { name: string; keywords: { text: string; cost: number }[] }) {
   if (t.name === "brand" || t.name === "general") return t.name === "brand" ? "Brand" : "General";
+  const pairs = new Map<string, number>();
+  for (const k of t.keywords) {
+    const ws = words(k.text);
+    const seen = new Set<string>();
+    for (let i = 0; i + 1 < ws.length; i++) {
+      const pair = `${ws[i]} ${ws[i + 1]}`;
+      if (seen.has(pair) || contentWords(pair).length !== 2 || !contentWords(pair).some((w) => sameWord(w, t.name))) continue;
+      seen.add(pair);
+      pairs.set(pair, (pairs.get(pair) ?? 0) + 1);
+    }
+  }
+  const [pair, n] = [...pairs].sort((a, b) => b[1] - a[1])[0] ?? [];
+  if (pair && n! >= Math.max(2, t.keywords.length * 0.5)) return pair.charAt(0).toUpperCase() + pair.slice(1);
   const counts = new Map<string, number>();
   for (const k of t.keywords) for (const w of words(k.text)) if (sameWord(stem(w), t.name)) counts.set(w, (counts.get(w) ?? 0) + k.cost + 1);
   const best = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? t.name;

@@ -2,7 +2,8 @@ import { HISTORY_DAYS, type Dataset } from "../data";
 import { canApply } from "../apply";
 import { brandTokens, isBrandTerm } from "../brand";
 import { buildRecommendations } from "../recommendations";
-import type { Campaign, Change, ChangeOp, Client, DayMetrics, Entities, Objective, QsPart, Signals } from "../types";
+import { matchSegments, topicVocabulary } from "../research";
+import type { AudienceUse, Campaign, Change, ChangeOp, Client, DayMetrics, Entities, KeywordIdea, Objective, QsPart, Signals, UserList } from "../types";
 import { canSee, getTeam, getUser, getUsers, isOnTeam, roleOf, updateUser, upsertUser, type Viewer } from "./auth";
 import { readJson, removeJson, writeJson } from "./storage";
 
@@ -288,6 +289,43 @@ export interface Reports {
   video?: Row[];
   /** Search auction insights by competitor domain, when Google returns them. */
   auction?: Row[];
+  /** First-party audience lists in the account. */
+  userLists?: Row[];
+  /** Audiences attached to campaigns and ad groups (criteria rows, any level). */
+  audienceCriteria?: Row[];
+  /** 30-day results per audience, from the campaign and ad group audience views. */
+  audiencePerf?: Row[];
+  /** Performance Max audience signals and search themes per asset group. */
+  assetGroupSignals?: Row[];
+  /** Names of Google's in-market segments. */
+  inMarket?: string[];
+  /** Keyword Planner ideas per Search campaign id. */
+  keywordIdeas?: Record<string, KeywordIdea[]>;
+}
+
+const LIST_KIND: Record<string, UserList["kind"]> = {
+  CRM_BASED: "Customer list",
+  RULE_BASED: "Website and app visitors",
+  REMARKETING: "Website and app visitors",
+  LOGICAL: "Combined",
+  LOOKALIKE: "Lookalike",
+  SIMILAR: "Lookalike",
+};
+
+function userLists(rows: Row[]): UserList[] {
+  return rows
+    .map((row) => {
+      const u = (row.userList ?? {}) as Record<string, unknown>;
+      return {
+        name: String(u.name ?? ""),
+        kind: LIST_KIND[String(u.type)] ?? "Other",
+        searchSize: num(u.sizeForSearch) || undefined,
+        displaySize: num(u.sizeForDisplay) || undefined,
+      };
+    })
+    .filter((l) => l.name)
+    .sort((a, b) => (b.displaySize ?? b.searchSize ?? 0) - (a.displaySize ?? a.searchSize ?? 0))
+    .slice(0, 40);
 }
 
 /** Pure mapping from raw API rows to the app's model. Kept separate from the network calls so it can be tested. */
@@ -436,6 +474,25 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
       value: Math.round(num(row.metrics?.conversionsValue)),
     });
   }
+  // Performance Max: how many audience signals and search themes each asset group carries.
+  const signalCount = new Map<string, { audience: number; themes: number }>();
+  for (const row of reports.assetGroupSignals ?? []) {
+    const key = `${row.campaign?.id}|${row.assetGroup?.name}`;
+    const c = signalCount.get(key) ?? signalCount.set(key, { audience: 0, themes: 0 }).get(key)!;
+    const sigRow = (row.assetGroupSignal ?? {}) as Record<string, Record<string, unknown> | undefined>;
+    if (sigRow.audience?.audience) c.audience++;
+    if (sigRow.searchTheme?.text) c.themes++;
+  }
+  if (reports.assetGroupSignals) {
+    for (const [id, e] of entities) {
+      for (const g of e.assetGroups ?? []) {
+        const c = signalCount.get(`${id}|${g.name}`);
+        g.audienceSignals = c?.audience ?? 0;
+        g.searchThemes = c?.themes ?? 0;
+      }
+    }
+  }
+
   for (const row of reports.placements ?? []) {
     const id = String(row.campaign?.id);
     const list = (ent(id).placements ??= []);
@@ -471,6 +528,31 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
     });
   }
   for (const [id, q] of quality) sig(id).qualityScore = Math.round((q.weighted / q.cost) * 10) / 10;
+
+  for (const [id, ideas] of Object.entries(reports.keywordIdeas ?? {})) ent(id).keywordIdeas = ideas;
+
+  // Audiences each campaign uses, at campaign or ad group level, joined to their 30-day results by name.
+  if (reports.audienceCriteria) {
+    const KIND: Record<string, AudienceUse["kind"]> = { USER_LIST: "First-party", USER_INTEREST: "Interest", CUSTOM_AUDIENCE: "Custom segment", COMBINED_AUDIENCE: "Combined" };
+    const uses = new Map<string, Map<string, AudienceUse>>();
+    for (const row of reports.audienceCriteria) {
+      const crit = (row.campaignCriterion ?? row.adGroupCriterion ?? {}) as Record<string, unknown>;
+      const name = String(crit.displayName ?? "");
+      if (!name) continue;
+      const id = String(row.campaign?.id);
+      const list = uses.get(id) ?? uses.set(id, new Map()).get(id)!;
+      if (!list.has(name)) list.set(name, { name, kind: KIND[String(crit.type)] ?? "Other", cost: 0, clicks: 0, conversions: 0 });
+    }
+    for (const row of reports.audiencePerf ?? []) {
+      const crit = (row.campaignCriterion ?? row.adGroupCriterion ?? {}) as Record<string, unknown>;
+      const u = uses.get(String(row.campaign?.id))?.get(String(crit.displayName ?? ""));
+      if (!u) continue;
+      u.cost += Math.round(micros(row.metrics?.costMicros));
+      u.clicks += num(row.metrics?.clicks);
+      u.conversions = Math.round((u.conversions + num(row.metrics?.conversions)) * 10) / 10;
+    }
+    for (const id of byId.keys()) ent(id).audiences = [...(uses.get(id)?.values() ?? [])].sort((a, b) => b.cost - a.cost);
+  }
 
   const campaigns: Campaign[] = [];
   for (const [id, { meta, daily }] of byId) {
@@ -539,7 +621,16 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
     tier: monthlyBudget >= 2_000_000 ? "Enterprise" : monthlyBudget >= 500_000 ? "Mid-market" : "Small business",
     monthlyBudget,
     northStar: spendBy("leads") > spendBy("sales") ? "leads" : "sales",
+    audiences: reports.userLists ? { lists: userLists(reports.userLists), inMarket: [] } : undefined,
   };
+  if (client.audiences && reports.inMarket?.length) {
+    const texts = campaigns.flatMap((c) => [
+      c.name,
+      ...(c.entities?.keywordStats ?? []).map((k) => k.text),
+      ...(c.entities?.keywordIdeas ?? []).slice(0, 50).map((i) => i.text),
+    ]);
+    client.audiences.inMarket = matchSegments(reports.inMarket, topicVocabulary(texts));
+  }
   return { client, campaigns };
 }
 
@@ -604,7 +695,142 @@ async function fetchReports(token: string, account: GoogleAccount, from: string,
               FROM campaign
               WHERE campaign.advertising_channel_type = 'SEARCH' AND segments.date DURING LAST_30_DAYS`),
   ]);
-  return { daily, impressionShare, searchTerms, keywords, ads, assetGroups, placements, video, auction };
+  const AUDIENCE_TYPES = "('USER_LIST', 'USER_INTEREST', 'CUSTOM_AUDIENCE', 'COMBINED_AUDIENCE', 'AUDIENCE')";
+  const [userLists, campaignAudiences, groupAudiences, campaignAudiencePerf, groupAudiencePerf, assetGroupSignals, targeting, inMarket] = await Promise.all([
+    // Size fields are not available on every API version; fall back to names and types only.
+    q(`SELECT user_list.name, user_list.type, user_list.size_for_search, user_list.size_for_display
+       FROM user_list WHERE user_list.membership_status = 'OPEN'`)
+      .catch(() => q(`SELECT user_list.name, user_list.type FROM user_list WHERE user_list.membership_status = 'OPEN'`))
+      .catch(() => undefined),
+    q(`SELECT campaign.id, campaign_criterion.type, campaign_criterion.display_name
+       FROM campaign_criterion
+       WHERE campaign_criterion.type IN ${AUDIENCE_TYPES} AND campaign_criterion.negative = FALSE AND campaign.status = 'ENABLED'`).catch(() => undefined),
+    optional(`SELECT campaign.id, ad_group_criterion.type, ad_group_criterion.display_name
+              FROM ad_group_criterion
+              WHERE ad_group_criterion.type IN ${AUDIENCE_TYPES} AND ad_group_criterion.negative = FALSE
+                AND ad_group.status = 'ENABLED' AND campaign.status = 'ENABLED'`),
+    optional(`SELECT campaign.id, campaign_criterion.display_name, metrics.cost_micros, metrics.clicks, metrics.conversions
+              FROM campaign_audience_view WHERE segments.date DURING LAST_30_DAYS`),
+    optional(`SELECT campaign.id, ad_group_criterion.display_name, metrics.cost_micros, metrics.clicks, metrics.conversions
+              FROM ad_group_audience_view WHERE segments.date DURING LAST_30_DAYS`),
+    q(`SELECT campaign.id, asset_group.name, asset_group_signal.audience.audience, asset_group_signal.search_theme.text
+       FROM asset_group_signal WHERE asset_group.status = 'ENABLED'`).catch(() => undefined),
+    optional(`SELECT campaign.id, campaign_criterion.type, campaign_criterion.location.geo_target_constant, campaign_criterion.language.language_constant
+              FROM campaign_criterion
+              WHERE campaign_criterion.type IN ('LOCATION', 'LANGUAGE') AND campaign_criterion.negative = FALSE AND campaign.status = 'ENABLED'`),
+    inMarketNames(q),
+  ]);
+
+  const reports: Reports = {
+    daily, impressionShare, searchTerms, keywords, ads, assetGroups, placements, video, auction,
+    userLists,
+    audienceCriteria: campaignAudiences ? [...campaignAudiences, ...groupAudiences] : undefined,
+    audiencePerf: [...campaignAudiencePerf, ...groupAudiencePerf],
+    assetGroupSignals,
+    inMarket,
+  };
+  reports.keywordIdeas = await researchKeywords(token, account, reports, targeting);
+  return reports;
+}
+
+// The in-market taxonomy is the same for every account, so read it once a day.
+let inMarketCache: { at: number; names: string[] } | null = null;
+async function inMarketNames(q: (gaql: string) => Promise<Row[]>): Promise<string[]> {
+  if (inMarketCache && Date.now() - inMarketCache.at < 86_400_000) return inMarketCache.names;
+  try {
+    const rows = await q(`SELECT user_interest.name FROM user_interest WHERE user_interest.taxonomy_type = 'IN_MARKET'`);
+    const names = [...new Set(rows.map((r) => String(r.userInterest?.name ?? "")).filter(Boolean))];
+    if (names.length) inMarketCache = { at: Date.now(), names };
+    return names;
+  } catch {
+    return [];
+  }
+}
+
+const RESEARCH_CAMPAIGNS = 5;
+const COMPETITION: Record<string, KeywordIdea["competition"]> = { LOW: "Low", MEDIUM: "Medium", HIGH: "High" };
+
+/**
+ * Keyword Planner ideas for the account's biggest enabled Search campaigns,
+ * seeded from each campaign's costliest keywords and its landing page, in the
+ * campaign's own locations and language. Research only enriches
+ * recommendations, so a campaign whose request fails is skipped.
+ */
+async function researchKeywords(token: string, account: GoogleAccount, reports: Reports, targeting: Row[]): Promise<Record<string, KeywordIdea[]>> {
+  const search = new Set(
+    reports.daily
+      .filter((r) => r.campaign?.advertisingChannelType === "SEARCH" && r.campaign?.status === "ENABLED")
+      .map((r) => String(r.campaign?.id)),
+  );
+  const spend = new Map<string, Map<string, number>>();
+  for (const row of reports.keywords) {
+    const id = String(row.campaign?.id);
+    if (!search.has(id)) continue;
+    const text = String((row.adGroupCriterion?.keyword as Record<string, unknown> | undefined)?.text ?? "").toLowerCase().trim();
+    if (!text || text.length > 80) continue;
+    const kws = spend.get(id) ?? spend.set(id, new Map()).get(id)!;
+    kws.set(text, (kws.get(text) ?? 0) + micros(row.metrics?.costMicros));
+  }
+  const urls = new Map<string, Map<string, number>>();
+  for (const row of reports.ads) {
+    const id = String(row.campaign?.id);
+    const url = ((row.adGroupAd?.ad as Record<string, unknown> | undefined)?.finalUrls as string[] | undefined)?.[0];
+    if (!url || !search.has(id)) continue;
+    const u = urls.get(id) ?? urls.set(id, new Map()).get(id)!;
+    u.set(url, (u.get(url) ?? 0) + micros(row.metrics?.costMicros) + 1);
+  }
+  const geos = new Map<string, string[]>();
+  const langs = new Map<string, string>();
+  for (const row of targeting) {
+    const id = String(row.campaign?.id);
+    const crit = (row.campaignCriterion ?? {}) as Record<string, Record<string, unknown> | undefined>;
+    const geo = crit.location?.geoTargetConstant as string | undefined;
+    const lang = crit.language?.languageConstant as string | undefined;
+    if (geo) (geos.get(id) ?? geos.set(id, []).get(id)!).push(geo);
+    if (lang && !langs.has(id)) langs.set(id, lang);
+  }
+
+  const total = (id: string) => [...(spend.get(id)?.values() ?? [])].reduce((a, b) => a + b, 0);
+  const chosen = [...search].filter((id) => spend.get(id)?.size || urls.get(id)?.size).sort((a, b) => total(b) - total(a)).slice(0, RESEARCH_CAMPAIGNS);
+  const out: Record<string, KeywordIdea[]> = {};
+  for (const id of chosen) {
+    const keywords = [...(spend.get(id) ?? [])].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([k]) => k);
+    const url = [...(urls.get(id) ?? [])].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const seed = keywords.length && url ? { keywordAndUrlSeed: { url, keywords } } : keywords.length ? { keywordSeed: { keywords } } : { urlSeed: { url } };
+    try {
+      const res = await fetch(`${API}/customers/${account.id}:generateKeywordIdeas`, {
+        method: "POST",
+        headers: headers(token, account.loginCustomerId),
+        body: JSON.stringify({
+          language: langs.get(id) ?? "languageConstants/1000", // English unless the campaign targets another language
+          geoTargetConstants: (geos.get(id) ?? []).slice(0, 10),
+          keywordPlanNetwork: "GOOGLE_SEARCH",
+          includeAdultKeywords: false,
+          pageSize: 400,
+          ...seed,
+        }),
+      });
+      if (!res.ok) throw await apiError(res);
+      const body = (await res.json()) as { results?: { text?: string; keywordIdeaMetrics?: Record<string, unknown> }[] };
+      out[id] = (body.results ?? [])
+        .map((r) => {
+          const m = r.keywordIdeaMetrics ?? {};
+          return {
+            text: String(r.text ?? ""),
+            searches: num(m.avgMonthlySearches),
+            competition: COMPETITION[String(m.competition)],
+            bidLow: Math.round(micros(m.lowTopOfPageBidMicros)) || undefined,
+            bidHigh: Math.round(micros(m.highTopOfPageBidMicros)) || undefined,
+          };
+        })
+        .filter((i) => i.text && i.searches > 0)
+        .sort((a, b) => b.searches - a.searches)
+        .slice(0, 300);
+    } catch (e) {
+      console.warn(`Keyword research skipped for ${account.id}/${id}: ${(e as Error).message}`);
+    }
+  }
+  return out;
 }
 
 const MAX_ACCOUNTS = 25;

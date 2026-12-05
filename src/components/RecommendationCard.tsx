@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { canApply } from "@/lib/apply";
 import { setRecStatus, useStore } from "@/lib/store";
-import type { Recommendation } from "@/lib/types";
+import type { ProposedGroup, Recommendation } from "@/lib/types";
 import { useData } from "./DataProvider";
 import { PlatformBadge, SeverityPill } from "./ui";
 
@@ -145,6 +145,8 @@ export function RecommendationCard({
               </div>
             </div>
           </div>
+
+          {rec.structure && rec.structure.length > 0 && <ProposedStructure groups={rec.structure} />}
 
           {rec.changes.length > 0 && (
             <section className="mb-5">
@@ -297,17 +299,88 @@ export function RecommendationCard({
   );
 }
 
+const GROUP_TONE: Record<ProposedGroup["status"], { label: string; pill: string; bar: string }> = {
+  new: { label: "New", pill: "bg-brand-soft text-brand", bar: "bg-brand" },
+  expand: { label: "Expand", pill: "bg-warn-soft text-warn", bar: "bg-warn" },
+  keep: { label: "Keep", pill: "bg-good-soft text-good", bar: "bg-good" },
+  brand: { label: "Own campaign", pill: "bg-page text-ink-2 ring-1 ring-inset ring-line-strong", bar: "bg-ink-3" },
+};
+
+/** The ad groups keyword research suggests, with what exists today and what to add. */
+function ProposedStructure({ groups }: { groups: ProposedGroup[] }) {
+  const [all, setAll] = useState(false);
+  const max = Math.max(1, ...groups.map((g) => g.searches));
+  const shown = all ? groups : groups.slice(0, 5);
+  return (
+    <section className="mb-5">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-[12px] font-semibold uppercase tracking-wider text-ink-3">Proposed structure · from Keyword Planner</h4>
+        <div className="flex flex-wrap gap-1.5 text-[11px]">
+          {(["keep", "expand", "new"] as const).map((k) => (
+            <span key={k} className={`rounded-full px-2 py-px font-medium ${GROUP_TONE[k].pill}`}>
+              {GROUP_TONE[k].label} {groups.filter((g) => g.status === k).length}
+            </span>
+          ))}
+        </div>
+      </div>
+      <ul className="space-y-2">
+        {shown.map((g) => {
+          const tone = GROUP_TONE[g.status];
+          const chips = [...g.existing.slice(0, 4).map((t) => ({ t, have: true })), ...g.add.slice(0, 6).map((t) => ({ t, have: false }))];
+          const more = g.existing.length + g.add.length - chips.length;
+          return (
+            <li key={g.name} className="rounded-xl border border-line bg-surface p-3">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className={`rounded-full px-2 py-px text-[11px] font-medium ${tone.pill}`}>{tone.label}</span>
+                <span className="text-[13.5px] font-semibold">{g.name}</span>
+                {g.from.length > 0 && <span className="truncate text-[12px] text-ink-3">in {g.from.slice(0, 2).map((f) => `"${f}"`).join(", ")}{g.from.length > 2 ? ` +${g.from.length - 2}` : ""}</span>}
+                <span className="num ml-auto text-[12.5px] font-medium">
+                  {g.searches.toLocaleString("en-IN")}
+                  <span className="font-normal text-ink-3"> searches/mo</span>
+                </span>
+                {g.bid && <span className="num rounded-md bg-page px-1.5 py-px text-[11.5px] text-ink-2">bid {g.bid}</span>}
+              </div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-page" aria-hidden>
+                <div className={`h-full rounded-full ${tone.bar}`} style={{ width: `${Math.max(3, (g.searches / max) * 100)}%` }} />
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {chips.map(({ t, have }) => (
+                  <span
+                    key={t}
+                    title={have ? "Already a keyword" : "Researched: add this keyword"}
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] ${have ? "border border-line text-ink-2" : "bg-brand-soft text-brand"}`}
+                  >
+                    {have ? <Check size={11} /> : <Plus size={11} />}
+                    {t}
+                  </span>
+                ))}
+                {more > 0 && <span className="px-1 py-0.5 text-[12px] text-ink-3">+{more} more</span>}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {groups.length > 5 && (
+        <button onClick={() => setAll(!all)} className="mt-2 text-[12.5px] font-medium text-brand hover:underline">
+          {all ? "Show fewer" : `Show all ${groups.length} ad groups`}
+        </button>
+      )}
+    </section>
+  );
+}
+
 /** Icon and colour for a change, from its verb. */
 function verb(action: string): { Icon: LucideIcon; tone: string } {
   const a = action.toLowerCase();
   if (/^(keep|hold)/.test(a)) return { Icon: ShieldCheck, tone: "bg-good-soft text-good" };
-  if (/negative|pause|exclude|lower|cut/.test(a)) return { Icon: a.startsWith("lower") ? TrendingDown : Ban, tone: "bg-bad-soft text-bad" };
+  if (/observation/.test(a)) return { Icon: Eye, tone: "bg-brand-soft text-brand" };
+  if (/negative|pause|exclude|lower|cut|remove/.test(a)) return { Icon: a.startsWith("lower") ? TrendingDown : Ban, tone: "bg-bad-soft text-bad" };
   if (/raise|increase|broaden|scale/.test(a)) return { Icon: TrendingUp, tone: "bg-good-soft text-good" };
   if (/rewrite|headline|ad strength|re-cut/.test(a)) return { Icon: Pencil, tone: "bg-[#f3e8fd] text-[#8430ce]" };
   if (/split|move|merge|one campaign/.test(a)) return { Icon: GitBranch, tone: "bg-warn-soft text-warn" };
   if (/switch|consider/.test(a)) return { Icon: Repeat, tone: "bg-brand-soft text-brand" };
   if (/fix|check|landing/.test(a)) return { Icon: Wrench, tone: "bg-warn-soft text-warn" };
-  if (/add/.test(a)) return { Icon: Plus, tone: "bg-brand-soft text-brand" };
+  if (/add|create/.test(a)) return { Icon: Plus, tone: "bg-brand-soft text-brand" };
   return { Icon: Zap, tone: "bg-brand-soft text-brand" };
 }
 

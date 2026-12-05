@@ -16,6 +16,9 @@ const GENERIC = new Set(
   ).split(" "),
 );
 
+/** Whether a (stemmed) word only describes a kind of business, like "hospital" or "properties". */
+export const isGenericWord = (w: string) => GENERIC.has(w) || GENERIC.has(`${w}s`) || GENERIC.has(w.replace(/y$/, "ies"));
+
 export const words = (s: string) =>
   s
     .toLowerCase()

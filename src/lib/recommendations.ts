@@ -1,6 +1,7 @@
 import { brandTokens } from "./brand";
 import { classifyTerm, sameWord, themeLabel, themes, vocabularyOf } from "./keywords";
-import { metric, money, pacing, pct, shortDate, totals } from "./metrics";
+import { customSegmentTerms, proposeStructure } from "./research";
+import { count, metric, money, pacing, pct, shortDate, totals } from "./metrics";
 import type { Campaign, Change, Client, KeywordStat, Recommendation, SearchAd, Severity } from "./types";
 
 /**
@@ -818,37 +819,187 @@ function campaignRules(c: Campaign, client: Client, peers: Campaign[]): (Draft &
     if (services.length >= 3 && Math.max(...cpas) >= Math.min(...cpas) * 2 && sum(kws, (k) => k.conversions) >= 5) {
       structure.push({ action: "Split campaign", item: `"${c.name}"`, from: `${services.length} services sharing one budget`, to: services.map((t, i) => `${themeLabel(t)} (${money(cpas[i])}/result)`).join(" · ") });
     }
+    // Keyword Planner research, compared with what the campaign already has.
+    const ideas = c.entities?.keywordIdeas ?? [];
+    const research = ideas.length >= 5 ? proposeStructure(kws, ideas, brand) : null;
+    if (research) {
+      for (const g of research.groups) {
+        const what = `${count(g.searches)} searches/mo${g.bid ? ` · bid ${g.bid}` : ""}`;
+        const list = (xs: string[], n = 4) => xs.slice(0, n).join(", ") + (xs.length > n ? ` +${xs.length - n} more` : "");
+        if (g.status === "new") structure.push({ action: "Create ad group", item: g.name, from: "Not covered by any keyword", to: list(g.add), note: what });
+        if (g.status === "expand") structure.push({ action: "Add keywords", item: g.from.length ? `Ad group "${g.from[0]}"` : g.name, from: `${g.existing.length} keyword${g.existing.length === 1 ? "" : "s"} today`, to: list(g.add), note: what });
+      }
+    }
+    const fromResearch = structure.some((ch) => ch.action === "Create ad group" || ch.action === "Add keywords");
     if (structure.length) {
       const onlyBrand = structure.every((ch) => ch.action === "Move");
       const mixedServices = structure.some((ch) => ch.action === "Split ad group" || ch.action === "Split campaign");
+      const newGroups = research?.groups.filter((g) => g.status === "new") ?? [];
+      const missing = research ? Math.round((1 - research.coverage) * 100) : 0;
       out.push({
         rule: "structure",
         changes: structure,
+        structure: research?.groups,
         category: "Structure",
-        severity: "medium",
-        title: onlyBrand
-          ? "Brand keywords are mixed into a non-brand campaign"
-          : mixedServices ? "Campaign structure mixes services that need their own ads and budgets" : "Ad groups are too large to match ads to searches",
-        diagnosis: onlyBrand
-          ? `Brand searches carry ${structure[0].note ?? "part of the keyword spend"} in this campaign. They convert far more cheaply than searches for the service, so they flatter its results and hide how the non-brand keywords really perform.`
-          : `Keywords for different services share ad groups or a budget, so one ad and one landing page have to serve them all, and the budget drifts to whichever service is cheapest to click rather than most valuable.`,
-        why: "One service per ad group lets the ad and page say exactly what was searched, which lifts CTR, quality score and conversion rate. Separate campaigns for services with very different costs let you fund each by its value.",
+        severity: research && research.coverage < 0.5 && newGroups.length >= 2 ? "high" : "medium",
+        title: fromResearch
+          ? newGroups.length
+            ? `Keyword research found ${newGroups.length} searched service${newGroups.length === 1 ? "" : "s"} this campaign does not cover`
+            : "Keyword research shows searched keywords missing from this campaign"
+          : onlyBrand
+            ? "Brand keywords are mixed into a non-brand campaign"
+            : mixedServices ? "Campaign structure mixes services that need their own ads and budgets" : "Ad groups are too large to match ads to searches",
+        diagnosis: fromResearch
+          ? `Keyword Planner shows about ${count(research!.researched)} searches a month for what this campaign sells, in its own locations. Its current keywords reach ${pct(research!.coverage * 100, 0)} of them${newGroups.length ? `; ${newGroups.map((g) => g.name).slice(0, 3).join(", ")}${newGroups.length > 3 ? " and more" : ""} ${newGroups.length === 1 ? "has" : "have"} no keywords at all` : ""}.`
+          : onlyBrand
+            ? `Brand searches carry ${structure[0].note ?? "part of the keyword spend"} in this campaign. They convert far more cheaply than searches for the service, so they flatter its results and hide how the non-brand keywords really perform.`
+            : `Keywords for different services share ad groups or a budget, so one ad and one landing page have to serve them all, and the budget drifts to whichever service is cheapest to click rather than most valuable.`,
+        why: fromResearch
+          ? "Searches with no matching keyword either go to competitors or match loosely to the wrong ad group, where the ad and landing page do not answer them. One ad group per service, built from what people actually search, gives each search a matching ad and page."
+          : "One service per ad group lets the ad and page say exactly what was searched, which lifts CTR, quality score and conversion rate. Separate campaigns for services with very different costs let you fund each by its value.",
         actions: [
-          "Create one ad group per service shown above, moving the keywords listed.",
+          ...(fromResearch ? ["Review the proposed structure: drop any service the client does not offer before building it."] : []),
+          "Create one ad group per service shown above, with the listed keywords in phrase or exact match.",
           "Write ads and choose a landing page for each new ad group.",
           "Keep brand keywords in their own campaign so they do not hide how generic search performs.",
+          ...(fromResearch ? ["Start new ad groups at the low end of the suggested bid range and raise them once they convert."] : []),
           "Pause the old ad group only once the new ones are serving.",
         ],
-        watch: "CTR and quality score should improve within 2–3 weeks of the new ad groups going live.",
-        impact: "Higher CTR and quality score; clearer budget control",
-        impactValue: t30.spend * 0.1,
-        confidence: "Medium",
-        effort: "Half a day",
-        evidence: [
-          { label: "Ad groups", value: String(groups.size) },
-          { label: "Services found", value: String(services.length || all.filter((t) => t.name !== "general" && t.name !== "brand" && t.cost >= total * 0.1).length) },
-        ],
+        watch: fromResearch
+          ? "Impression share and conversions should grow within 2–4 weeks as the new ad groups gather data; check their search terms after week one."
+          : "CTR and quality score should improve within 2–3 weeks of the new ad groups going live.",
+        impact: fromResearch ? `Reach the ${missing}% of searches not covered today` : "Higher CTR and quality score; clearer budget control",
+        impactValue: t30.spend * (fromResearch ? Math.max(0.1, (1 - research!.coverage) * 0.4) : 0.1),
+        confidence: fromResearch ? "Medium" : "Medium",
+        effort: fromResearch ? "1 day" : "Half a day",
+        evidence: research
+          ? [
+              { label: "Monthly searches researched", value: count(research.researched) },
+              { label: "Covered today", value: pct(research.coverage * 100, 0) },
+              { label: "New ad groups", value: String(newGroups.length) },
+              { label: "Keyword ideas read", value: String(ideas.length) },
+            ]
+          : [
+              { label: "Ad groups", value: String(groups.size) },
+              { label: "Services found", value: String(services.length || all.filter((t) => t.name !== "general" && t.name !== "brand" && t.cost >= total * 0.1).length) },
+            ],
       });
+    }
+  }
+
+  // --- 5h. Audiences: first-party lists, in-market segments and a custom segment built from keyword research.
+  const aud = client.audiences;
+  if (google && aud) {
+    const brandA = brandTokens(client.name);
+    const uses = c.entities?.audiences;
+    const research = peers.flatMap((p) => p.entities?.keywordIdeas ?? []);
+    const terms = customSegmentTerms(research, peers.flatMap((p) => p.entities?.keywordStats ?? []), brandA, 8);
+    const sizeOf = (l: { searchSize?: number; displaySize?: number }, search: boolean) => (search ? l.searchSize : l.displaySize ?? l.searchSize);
+    const fits1p = (search: boolean) =>
+      aud.lists
+        .filter((l) => l.kind !== "Lookalike" && (sizeOf(l, search) === undefined || sizeOf(l, search)! >= (search ? 1000 : 100)))
+        .sort((a, b) => (a.kind === "Customer list" ? -1 : 0) - (b.kind === "Customer list" ? -1 : 0) || (sizeOf(b, search) ?? 0) - (sizeOf(a, search) ?? 0));
+    const sized = (l: { searchSize?: number; displaySize?: number }, search: boolean) => (sizeOf(l, search) ? `${count(sizeOf(l, search)!)} people` : "size not reported");
+    const usedNames = new Set((uses ?? []).map((u) => u.name.toLowerCase()));
+    const custom = terms.length ? `Custom segment: people who searched ${terms.slice(0, 4).join(", ")}${terms.length > 4 ? "…" : ""}` : null;
+
+    // Performance Max, Demand Gen, Display and Video: audiences steer who sees the ads.
+    if (c.channel !== "Search" && c.channel !== "Shopping") {
+      const lists = fits1p(false).slice(0, 2);
+      const signal = [...lists.map((l) => `"${l.name}"`), ...(custom ? [custom.replace("Custom segment: ", "custom segment of ")] : []), ...aud.inMarket.slice(0, 2).map((n) => `in-market "${n}"`)];
+      const changes: Change[] = [];
+      if (c.channel === "Performance Max") {
+        for (const g of (c.entities?.assetGroups ?? []).filter((g) => g.audienceSignals === 0).sort((a, b) => b.cost - a.cost)) {
+          changes.push({ action: "Add audience signal", item: `Asset group "${g.name}"`, from: "No audience signal", to: signal.slice(0, 3).join(" + ") || "Your customer list and website visitors", note: `${money(g.cost)} · ${g.conversions} conv. in 30 days` });
+        }
+        for (const g of (c.entities?.assetGroups ?? []).filter((g) => g.searchThemes === 0 && terms.length).sort((a, b) => b.cost - a.cost).slice(0, 3)) {
+          changes.push({ action: "Add search themes", item: `Asset group "${g.name}"`, from: "No search themes", to: terms.slice(0, 5).join(", ") });
+        }
+      } else if (uses) {
+        const kinds = new Set(uses.map((u) => u.kind));
+        if (!kinds.has("First-party")) for (const l of lists) changes.push({ action: "Add audience", item: l.name, from: "Not used", to: `${l.kind} · ${sized(l, false)}` });
+        if (!kinds.has("Custom segment") && custom) changes.push({ action: "Add audience", item: "Custom segment from keyword research", from: "Not used", to: terms.slice(0, 5).join(", ") });
+        if (!kinds.has("Interest")) for (const n of aud.inMarket.slice(0, 3).filter((n) => !usedNames.has(n.toLowerCase()))) changes.push({ action: "Add audience", item: `In-market: ${n}`, from: "Not used", to: "Added" });
+        const cpaU = t30.conversions > 0 ? t30.spend / t30.conversions : Infinity;
+        for (const u of uses.filter((u) => u.conversions === 0 && u.cost >= Math.max(500, Math.min(cpaU * 2, t30.spend * 0.25)))) {
+          changes.push({ action: "Remove audience", item: u.name, from: `${money(u.cost)} · ${u.clicks} clicks · 0 conv.`, to: "Removed, or replaced with one of the audiences above" });
+        }
+      }
+      if (changes.length) {
+        const noSignal = changes.filter((ch) => ch.action === "Add audience signal").length;
+        out.push({
+          rule: "audiences",
+          changes,
+          category: "Audience",
+          severity: noSignal || changes.some((ch) => ch.action === "Remove audience") ? "high" : "medium",
+          title: c.channel === "Performance Max"
+            ? noSignal ? `${noSignal} asset group${noSignal === 1 ? " has" : "s have"} no audience signal` : "Asset groups have no search themes"
+            : uses && !uses.length ? "This campaign targets no audience" : "Audiences need tightening",
+          diagnosis: c.channel === "Performance Max"
+            ? `Without signals, Performance Max starts from scratch and spends its learning budget finding buyers. The account has ${aud.lists.length} first-party list${aud.lists.length === 1 ? "" : "s"}${aud.inMarket.length ? ` and Google has in-market segments for ${aud.inMarket.slice(0, 2).join(" and ")}` : ""}.`
+            : `${uses?.length ? `${uses.length} audience${uses.length === 1 ? "" : "s"} in use` : "No audiences in use"}. ${c.channel} reaches people by who they are, not what they search, so the audience decides who sees the ads.`,
+          why: "Your own customers and site visitors, people actively in the market for the service, and people who searched for it recently are the likeliest to convert. Starting from them shortens learning and keeps spend off people who will never buy.",
+          actions: [
+            "Upload or refresh the customer list (Customer Match) and keep website visitor lists collecting through the Google tag.",
+            c.channel === "Performance Max" ? "Add the suggested signal to each asset group: first-party list first, then the custom segment and in-market segments." : "Add the suggested audiences; keep optimised targeting on so Google can expand from them.",
+            "Build the custom segment from the researched searches listed above.",
+            "Remove audiences that spend without converting once they have had two weeks.",
+          ],
+          watch: "Signals guide rather than restrict; judge cost per result after 2–3 weeks of learning.",
+          impact: "Faster learning and less spend on unlikely buyers",
+          impactValue: t30.spend * 0.1,
+          confidence: "Medium",
+          effort: "1 hour",
+          evidence: [
+            { label: "First-party lists", value: String(aud.lists.length) },
+            { label: "Audiences in use", value: uses ? String(uses.length) : "–" },
+            { label: "Matching in-market segments", value: String(aud.inMarket.length) },
+          ],
+        });
+      }
+    }
+
+    // Search: observe audiences to learn who converts, then bid by it.
+    if (c.channel === "Search" && uses) {
+      const changes: Change[] = [];
+      for (const l of fits1p(true).filter((l) => !usedNames.has(l.name.toLowerCase())).slice(0, 3)) {
+        changes.push({ action: "Add in observation", item: l.name, from: "Not observed", to: `${l.kind} · ${sized(l, true)}` });
+      }
+      for (const n of aud.inMarket.slice(0, 2).filter((n) => !usedNames.has(n.toLowerCase()))) {
+        changes.push({ action: "Add in observation", item: `In-market: ${n}`, from: "Not observed", to: "Observation (no reach limit)" });
+      }
+      const cpaS = t30.conversions > 0 ? t30.spend / t30.conversions : 0;
+      for (const u of uses.filter((u) => u.conversions >= 3 && cpaS > 0)) {
+        const cpaA = u.cost / u.conversions;
+        if (cpaA <= cpaS * 0.7) changes.push({ action: "Raise bid adjustment", item: u.name, from: `${money(cpaA)}/result vs ${money(cpaS)} campaign`, to: "+20%", note: `${u.conversions} conv. in 30 days` });
+        else if (cpaA >= cpaS * 1.6 && u.cost >= cpaS * 2) changes.push({ action: "Lower bid adjustment", item: u.name, from: `${money(cpaA)}/result vs ${money(cpaS)} campaign`, to: "−30%", note: `${u.conversions} conv. in 30 days` });
+      }
+      if (changes.length) {
+        const bids = changes.filter((ch) => ch.action.endsWith("bid adjustment")).length;
+        out.push({
+          rule: "search-audiences",
+          changes,
+          category: "Audience",
+          severity: bids ? "medium" : "opportunity",
+          title: bids ? "Some audiences convert at a very different cost: adjust their bids" : "Observe your own audiences on this Search campaign",
+          diagnosis: `${uses.length ? `${uses.length} audience${uses.length === 1 ? " is" : "s are"} observed today` : "No audiences are observed"}. Observing adds no reach limit; it shows how past visitors, customers and in-market searchers convert compared with everyone else.`,
+          why: "People who already know the business usually convert at a much lower cost. Once that shows in the data, a bid adjustment (or Smart Bidding, which uses it automatically) wins more of their searches.",
+          actions: [
+            "Add the listed audiences to the campaign in Observation mode, never Targeting.",
+            "After 2–4 weeks, compare cost per result by audience in Audiences → Segments.",
+            "With manual or enhanced bidding, raise bids for audiences that convert cheaply; Smart Bidding adjusts on its own.",
+          ],
+          watch: "Observation changes nothing on day one; read audience results after 2–4 weeks.",
+          impact: bids ? "Lower cost per result on returning visitors" : "Know which audiences convert, at no cost",
+          impactValue: t30.spend * (bids ? 0.06 : 0.02),
+          confidence: bids ? "Medium" : "Low",
+          effort: "20 minutes",
+          evidence: [
+            { label: "Lists usable on Search", value: String(fits1p(true).length) },
+            { label: "Audiences observed", value: String(uses.length) },
+          ],
+        });
+      }
     }
   }
 
@@ -1364,6 +1515,52 @@ function clientRules(client: Client, list: Campaign[]): (Draft & { rule: string 
       });
     }
   }
+  // Google: no usable first-party audiences means every campaign starts cold.
+  const aud = client.audiences;
+  const googleSpend = totals(list.filter((c) => c.platform === "google"), 30).spend;
+  if (aud && googleSpend > 0) {
+    const big = (l: { searchSize?: number; displaySize?: number }) => (l.displaySize ?? l.searchSize) === undefined || (l.displaySize ?? l.searchSize)! >= 1000;
+    const customers = aud.lists.filter((l) => l.kind === "Customer list");
+    const visitors = aud.lists.filter((l) => l.kind === "Website and app visitors");
+    const changes: Change[] = [];
+    if (!customers.some(big)) {
+      changes.push({ action: "Create audience", item: "Customer list (Customer Match)", from: customers.length ? `${customers.length} list${customers.length === 1 ? "" : "s"}, too small to serve` : "None", to: "Upload past customers and leads: email and phone, 1,000+ rows" });
+    }
+    if (!visitors.some(big)) {
+      changes.push({ action: "Create audience", item: "Website visitors and converters", from: visitors.length ? `${visitors.length} list${visitors.length === 1 ? "" : "s"}, too small to serve` : "None", to: "All visitors (540 days), service-page visitors, and people who converted" });
+    }
+    if (changes.length) {
+      out.push({
+        rule: "first-party",
+        changes,
+        category: "Audience",
+        severity: changes.length === 2 ? "high" : "medium",
+        title: changes.length === 2 ? "The account has no usable first-party audiences" : changes[0].item.startsWith("Customer") ? "Upload a customer list for Customer Match" : "Create website visitor audiences",
+        diagnosis: changes.length === 2
+          ? `${aud.lists.length ? `${aud.lists.length} list${aud.lists.length === 1 ? " exists" : "s exist"}, but none is large enough to serve, so` : "There are no audience lists, so"} Performance Max signals, Demand Gen targeting and Search observation have nothing of the business's own to start from.`
+          : changes[0].item.startsWith("Customer")
+            ? "There is no customer list large enough to serve. Past customers and leads are the strongest signal Google can be given, and the only one that does not depend on cookies."
+            : "There is no website visitor list large enough to serve, so people who already visited cannot be reached again or used as a signal.",
+        why: "First-party audiences are the strongest signal Google gets: people who already bought, enquired or visited. They also feed Smart Bidding and lookalike segments.",
+        actions: [
+          "Export customers and leads from the CRM or booking system with consent, and upload them in Tools → Audience manager → Customer lists.",
+          "Check the Google tag fires on every page, then create visitor and converter lists in Audience manager.",
+          "Refresh the customer list monthly, or connect the CRM so it syncs automatically.",
+        ],
+        watch: "Lists take 1–2 days to populate; Customer Match needs 1,000 matched people before it serves.",
+        impact: "Stronger signals for every Google campaign",
+        impactValue: googleSpend * 0.05,
+        confidence: "High",
+        effort: "Half a day",
+        evidence: [
+          { label: "Audience lists", value: String(aud.lists.length) },
+          { label: "Customer lists", value: String(customers.length) },
+          { label: "Visitor lists", value: String(visitors.length) },
+        ],
+      });
+    }
+  }
+
   return out;
 }
 
@@ -1377,12 +1574,12 @@ const SEVERITY_WEIGHT: Record<Severity, number> = { critical: 4, high: 3, medium
  */
 const COMMON = ["tracking", "g-scale", "target-throttle", "below-target", "budget-capped", "underspend", "add-target", "too-little-data"];
 export const PLAYBOOK: Record<string, string[]> = {
-  Search: [...COMMON, "negatives", "relevant-no-conversions", "rank-quality", "rank-bid", "bid-strategy-upgrade", "ad-copy", "landing-page", "structure"],
-  "Performance Max": [...COMMON, "pmax-brand", "pmax-assets"],
+  Search: [...COMMON, "negatives", "relevant-no-conversions", "rank-quality", "rank-bid", "bid-strategy-upgrade", "ad-copy", "landing-page", "structure", "search-audiences"],
+  "Performance Max": [...COMMON, "pmax-brand", "pmax-assets", "audiences"],
   Shopping: [...COMMON, "bid-strategy-upgrade"],
-  Display: [...COMMON, "placements", "lpv", "bid-strategy-upgrade"],
-  "Demand Gen": [...COMMON, "placements", "lpv"],
-  Video: [...COMMON, "placements", "video-view-rate", "lpv"],
+  Display: [...COMMON, "placements", "lpv", "bid-strategy-upgrade", "audiences"],
+  "Demand Gen": [...COMMON, "placements", "lpv", "audiences"],
+  Video: [...COMMON, "placements", "video-view-rate", "lpv", "audiences"],
 };
 const fits = (c: Campaign, rule: string) => c.platform !== "google" || (PLAYBOOK[c.channel] ?? COMMON).includes(rule);
 

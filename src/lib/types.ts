@@ -10,6 +10,60 @@ export interface Client {
   monthlyBudget: number;
   /** The one number this client's business is judged on. */
   northStar: Objective;
+  /** Google: audiences the account owns and in-market segments that fit what it sells. Present once a sync has read them. */
+  audiences?: AccountAudiences;
+}
+
+/** A first-party audience list in the Google Ads account. */
+export interface UserList {
+  name: string;
+  kind: "Customer list" | "Website and app visitors" | "Combined" | "Lookalike" | "Other";
+  /** Approximate members usable on Search and on Display/YouTube; absent when Google does not report it. */
+  searchSize?: number;
+  displaySize?: number;
+}
+
+export interface AccountAudiences {
+  lists: UserList[];
+  /** In-market segments whose topic matches the account's keywords and research, best match first. */
+  inMarket: string[];
+}
+
+/** One keyword idea from Google Keyword Planner. */
+export interface KeywordIdea {
+  text: string;
+  /** Average monthly searches over the last 12 months in the campaign's locations. */
+  searches: number;
+  competition?: "Low" | "Medium" | "High";
+  /** Top-of-page bid range, in account currency. */
+  bidLow?: number;
+  bidHigh?: number;
+}
+
+/** An audience a campaign or its ad groups use, with 30-day results. */
+export interface AudienceUse {
+  name: string;
+  kind: "First-party" | "Interest" | "Custom segment" | "Combined" | "Other";
+  cost: number;
+  clicks: number;
+  conversions: number;
+}
+
+/** One ad group in a proposed campaign structure. */
+export interface ProposedGroup {
+  name: string;
+  /** keep: already covered · expand: covered but missing searched keywords · new: not covered · brand: belongs in its own campaign. */
+  status: "keep" | "expand" | "new" | "brand";
+  /** Monthly searches across this group's keywords. */
+  searches: number;
+  /** Suggested top-of-page bid range, e.g. "₹12–₹45". */
+  bid?: string;
+  /** Existing ad groups whose keywords fall in this group. */
+  from: string[];
+  /** Keywords the account already has here. */
+  existing: string[];
+  /** Researched keywords to add, most searched first. */
+  add: string[];
 }
 
 export interface DayMetrics {
@@ -65,8 +119,12 @@ export interface Entities {
   keywordStats?: KeywordStat[];
   /** Google: enabled responsive search ads with 30-day results. */
   rsas?: SearchAd[];
-  /** Google Performance Max: enabled asset groups with ad strength and 30-day results. */
-  assetGroups?: { name: string; strength?: string; cost: number; conversions: number; value: number }[];
+  /** Google Performance Max: enabled asset groups with ad strength, audience signals and 30-day results. */
+  assetGroups?: { name: string; strength?: string; cost: number; conversions: number; value: number; audienceSignals?: number; searchThemes?: number }[];
+  /** Google Search: Keyword Planner ideas seeded from this campaign's keywords and landing page. */
+  keywordIdeas?: KeywordIdea[];
+  /** Google: audiences targeted or observed by this campaign or its ad groups. */
+  audiences?: AudienceUse[];
   /** Google Search: other advertisers in the same auctions (only when Google returns auction insights). */
   competitors?: { domain: string; impressionShare: number; overlapRate: number; outrankingShare: number; positionAboveRate: number; topRate: number; absTopRate: number }[];
   /** Google Display, Video and Demand Gen: where ads showed, costliest first. */
@@ -190,4 +248,6 @@ export interface Recommendation {
   confidence: "High" | "Medium" | "Low";
   effort: string;
   evidence: { label: string; value: string }[];
+  /** A proposed campaign structure, for structure recommendations built from keyword research. */
+  structure?: ProposedGroup[];
 }

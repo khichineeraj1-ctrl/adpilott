@@ -17,7 +17,16 @@ export const clients: Client[] = [
   { id: "urbannest", name: "UrbanNest Realty", industry: "Real estate", tier: "Enterprise", monthlyBudget: 3_000_000, northStar: "leads" },
   { id: "trailmate", name: "TrailMate Outdoors", industry: "E-commerce", tier: "Mid-market", monthlyBudget: 1_450_000, northStar: "sales" },
   { id: "fitfuel", name: "FitFuel Nutrition", industry: "D2C nutrition", tier: "Mid-market", monthlyBudget: 820_000, northStar: "sales" },
-  { id: "bloom", name: "Bloom Dental Clinics", industry: "Local healthcare", tier: "Small business", monthlyBudget: 240_000, northStar: "leads" },
+  {
+    id: "bloom", name: "Bloom Dental Clinics", industry: "Local healthcare", tier: "Small business", monthlyBudget: 240_000, northStar: "leads",
+    audiences: {
+      lists: [
+        { name: "All visitors (Google Ads)", kind: "Website and app visitors", searchSize: 4200, displaySize: 11000 },
+        { name: "Appointment bookers", kind: "Website and app visitors", searchSize: 300, displaySize: 900 },
+      ],
+      inMarket: ["Dental Services", "Cosmetic Dental Services", "Health"],
+    },
+  },
 ];
 
 interface Spec {
@@ -184,6 +193,42 @@ function buildEntities(s: Spec, daily: DayMetrics[]): Entities | undefined {
   return Object.keys(e).length ? e : undefined;
 }
 
+
+type Idea = [string, number, number, number]; // text, monthly searches, low bid, high bid
+const ideas = (list: Idea[]) => list.map(([text, searches, bidLow, bidHigh]) => ({ text, searches, competition: "High" as const, bidLow, bidHigh }));
+const kw = (adGroup: string, text: string, cost: number, conversions: number, impressions: number) =>
+  ({ text, match: "Phrase", adGroup, qualityScore: 7, expectedCtr: "average" as const, adRelevance: "above" as const, landingPage: "average" as const, cost, clicks: Math.round(cost / 32), impressions, conversions });
+
+/** Keyword research, audiences and asset group signals for the Bloom Dental sample, so research-led recommendations show on sample data. */
+const SAMPLE_EXTRA: Record<string, Entities> = {
+  "blm-search": {
+    keywordStats: [
+      kw("Dentist", "dentist near me", 52000, 61, 38000),
+      kw("Dentist", "dental clinic near me", 31000, 34, 24000),
+      kw("Dentist", "best dentist in bangalore", 9000, 8, 4100),
+      kw("Root canal", "root canal treatment", 21000, 19, 9800),
+      kw("Root canal", "root canal cost", 6000, 4, 3900),
+      kw("Dentist", "bloom dental clinic", 4000, 9, 1200),
+    ],
+    keywordIdeas: ideas([
+      ["dentist near me", 90500, 18, 64], ["dental clinic near me", 74000, 16, 58], ["clove dental", 40500, 4, 12],
+      ["braces", 27100, 14, 49], ["braces cost", 14800, 12, 44], ["invisible braces", 8100, 20, 71], ["clear aligners", 9900, 25, 88],
+      ["root canal treatment", 22200, 15, 52], ["root canal treatment cost", 9900, 14, 47],
+      ["teeth whitening", 18100, 11, 38], ["teeth whitening cost", 6600, 10, 35], ["teeth whitening near me", 4400, 12, 40],
+      ["dental implants", 14800, 28, 96], ["dental implant cost", 12100, 26, 90], ["dental implants near me", 3600, 30, 99],
+      ["wisdom tooth removal", 8100, 13, 45], ["tooth extraction", 6600, 9, 31], ["wisdom tooth extraction cost", 2900, 12, 40],
+      ["clove dental near me", 9900, 3, 10], ["clove dental clinic", 5400, 3, 11],
+      ["best dentist in bangalore", 2400, 22, 70], ["dental jobs", 1000, 2, 6],
+    ]),
+    audiences: [],
+  },
+  "blm-pmax": {
+    assetGroups: [
+      { name: "All treatments", strength: "GOOD", cost: 32000, conversions: 41, value: 0, audienceSignals: 0, searchThemes: 0 },
+    ],
+  },
+};
+
 export const campaigns: Campaign[] = specs.map((s) => {
   const daily = buildDaily(s);
   return {
@@ -206,7 +251,7 @@ export const campaigns: Campaign[] = specs.map((s) => {
           return { ...s.sig, impressionShare: is, topImpressionShare: Math.round(is * 0.72), absTopImpressionShare: Math.round(is * 0.38) };
         })()
       : s.sig,
-  entities: buildEntities(s, daily),
+  entities: SAMPLE_EXTRA[s.id] ? { ...buildEntities(s, daily), ...SAMPLE_EXTRA[s.id] } : buildEntities(s, daily),
   };
 });
 

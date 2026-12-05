@@ -60,7 +60,8 @@ export function CampaignTable({
   const { range, offset } = useWindow();
   const open = useOpenRecs();
   const [objective, setObjective] = useState<Objective | "all">("all");
-  const [state, setState] = useState<"all" | "running" | "paused">("all");
+  // Open on enabled campaigns, as Google Ads does; fall back to all when everything is paused.
+  const [state, setState] = useState<"all" | "running" | "paused">(() => (campaigns.some((c) => c.status !== "Paused") ? "running" : "all"));
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "spend", dir: -1 });
 
@@ -143,7 +144,7 @@ export function CampaignTable({
           {objectives.map((o) => chip(objective === o, OBJECTIVE_LABEL[o], () => setObjective(objective === o ? "all" : o)))}
           <span className="mx-1 h-5 w-px bg-line" />
           {chip(state === "all", "All statuses", () => setState("all"))}
-          {chip(state === "running", "Running", () => setState(state === "running" ? "all" : "running"), runningCount)}
+          {chip(state === "running", "Enabled", () => setState(state === "running" ? "all" : "running"), runningCount)}
           {chip(state === "paused", "Paused", () => setState(state === "paused" ? "all" : "paused"), pausedCount)}
           <label className="relative ml-1">
             <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
