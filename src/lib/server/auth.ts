@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { cookies } from "next/headers";
 import type { PaymentMethod, Plan } from "../billing";
+import { entry, readBrowserCookie, writeBrowserCookie } from "./browser-cookie";
 import { readJson, writeJson } from "./storage";
 
 /**
@@ -68,7 +68,6 @@ export function canSee(viewer: Viewer, ownerId: string) {
 }
 
 const USERS = "users";
-const COOKIE = "adpilot_session";
 const WEEK = 60 * 60 * 24 * 7;
 
 export async function getUsers() {
@@ -174,22 +173,17 @@ const sign = (payload: string, key: string) => createHmac("sha256", key).update(
 
 export async function startSession(userId: string) {
   const payload = Buffer.from(JSON.stringify({ uid: userId, exp: Math.floor(Date.now() / 1000) + WEEK })).toString("base64url");
-  (await cookies()).set(COOKIE, `${payload}.${sign(payload, await secret())}`, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    maxAge: WEEK,
-    path: "/",
-  });
+  // Signing in starts a fresh cookie: any sign-in handshake entries are dropped.
+  await writeBrowserCookie({ sid: entry(`${payload}.${sign(payload, await secret())}`, WEEK) });
 }
 
 export async function endSession() {
-  (await cookies()).delete(COOKIE);
+  await writeBrowserCookie({});
 }
 
 /** The signed-in person, or null. */
 export async function getViewer(): Promise<Viewer | null> {
-  const raw = (await cookies()).get(COOKIE)?.value;
+  const raw = (await readBrowserCookie()).sid?.v;
   if (!raw) return null;
   const [payload, mac] = raw.split(".");
   if (!payload || !mac) return null;
