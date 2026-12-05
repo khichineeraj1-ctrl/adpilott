@@ -2,19 +2,29 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { ArrowDown, ArrowUp, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, Pause, Search } from "lucide-react";
 import { change, dailySeries, formatMetric, metric, METRICS, money, OBJECTIVE_LABEL, PRIMARY_METRIC, targetIndex, totals, type MetricKey } from "@/lib/metrics";
 import type { Campaign, Objective, Platform } from "@/lib/types";
 import { useOpenRecs, useWindow } from "./DataProvider";
 import { Delta, PlatformBadge, Sparkline } from "./ui";
 
+/** Status pill colours: running is green, limited is amber, paused is grey. */
 const STATUS_TONE: Record<Campaign["status"], string> = {
-  Active: "bg-good",
-  Paused: "bg-ink-2",
-  "Learning limited": "bg-warn",
-  "Limited by budget": "bg-warn",
-  "Limited by target": "bg-warn",
+  Active: "bg-good-soft text-good",
+  Paused: "bg-page text-ink-3 ring-1 ring-inset ring-line-strong",
+  "Learning limited": "bg-warn-soft text-warn",
+  "Limited by budget": "bg-warn-soft text-warn",
+  "Limited by target": "bg-warn-soft text-warn",
 };
+
+function StatusPill({ status }: { status: Campaign["status"] }) {
+  return (
+    <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-px text-[11px] font-medium ${STATUS_TONE[status]}`}>
+      {status === "Paused" ? <Pause className="h-2.5 w-2.5" fill="currentColor" strokeWidth={0} /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}
+      {status}
+    </span>
+  );
+}
 
 type SortKey = "name" | "budget" | "spend" | "target" | "actions" | "is" | MetricKey;
 
@@ -165,18 +175,16 @@ export function CampaignTable({
                   key={c.id}
                   onMouseEnter={() => onHover(c.id)}
                   onMouseLeave={() => onHover(null)}
-                  className={`group relative border-b border-line transition-colors last:border-b-0 ${hovered === c.id ? "bg-brand-soft/40" : ""}`}
+                  className={`group relative border-b border-line transition-colors last:border-b-0 ${hovered === c.id ? "bg-brand-soft/40" : ""} ${c.status === "Paused" ? "text-ink-3" : ""}`}
                 >
                   <td className={`sticky left-0 z-10 min-w-[280px] py-3 pl-5 pr-3 transition-colors ${hovered === c.id ? "bg-[#f3f7fe]" : "bg-surface"}`}>
-                    <Link href={`/clients/${c.clientId}/campaigns/${c.id}`} className="font-medium text-ink after:absolute after:inset-0 group-hover:text-brand">
+                    <Link href={`/clients/${c.clientId}/campaigns/${c.id}`} className={`font-medium after:absolute ${c.status === "Paused" ? "text-ink-2" : "text-ink"} after:inset-0 group-hover:text-brand`}>
                       {c.name}
                     </Link>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-2">
                       <PlatformBadge platform={c.platform} short />
                       <span className="whitespace-nowrap">· {c.channel}</span>
-                      <span className="flex items-center gap-1 whitespace-nowrap">
-                        · <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_TONE[c.status]}`} /> {c.status}
-                      </span>
+                      <StatusPill status={c.status} />
                     </div>
                   </td>
                   <td className="px-3 py-3 text-ink-2">{OBJECTIVE_LABEL[c.objective]}</td>
@@ -188,7 +196,7 @@ export function CampaignTable({
                     return (
                       <td key={col.key} className={`num whitespace-nowrap px-3 py-3 text-right ${col.key === key ? "font-semibold" : ""}`}>
                         {empty ? <span className="text-ink-3">–</span> : formatMetric(col.key, val)}
-                        {col.key === key && !empty && <Delta value={delta} higherIsBetter={METRICS[key].higherIsBetter} />}
+                        {col.key === key && !empty && delta !== null && <Delta value={delta} higherIsBetter={METRICS[key].higherIsBetter} />}
                       </td>
                     );
                   })}
