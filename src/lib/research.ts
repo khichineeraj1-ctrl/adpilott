@@ -90,34 +90,48 @@ export function proposeStructure(kws: KeywordStat[], ideas: KeywordIdea[], brand
 }
 
 // Words in segment names that say nothing about the topic.
-const SEGMENT_STOP = new Set("and the for with new used other general products product services service goods supplies accessories equipment".split(" "));
+const SEGMENT_STOP = new Set("and the for with new used other general products product services service goods supplies accessories equipment care personal".split(" "));
 
 // Topic words a keyword vocabulary implies, so "gynecologist" finds "Health" segments.
 const TOPICS: [string[], string[]][] = [
-  [["hospital", "clinic", "doctor", "gyn", "pregnan", "ivf", "fertil", "matern", "deliver", "dental", "dentist", "surg", "ortho", "uro", "cardi", "derma", "skin", "eye", "lasik", "cancer", "onco", "neuro", "pediatr", "physio", "treatment", "medical", "health", "kidney", "liver", "knee", "spine"], ["health", "medical", "healthcare"]],
-  [["flat", "bhk", "apartment", "villa", "plot", "propert", "house", "home", "residential", "realty", "builder"], ["real", "estate", "residential", "property", "properties"]],
+  [["hospital", "clinic", "doctor", "gyne", "gyno", "pregnan", "ivf", "fertil", "matern", "deliver", "dental", "dentist", "surg", "ortho", "urolog", "cardi", "derma", "skin", "eye", "lasik", "cancer", "onco", "neuro", "pediatr", "physio", "treatment", "medical", "health", "kidney", "liver", "knee", "spine"], ["health", "medical", "healthcare", "hospital", "clinic"]],
+  [["lady", "ladies", "female", "gyne", "gyno", "pregnan", "matern", "obstet"], ["women", "maternity"]],
+  [["flat", "bhk", "apartment", "villa", "plot", "propert", "house", "residential", "realty", "builder"], ["real", "estate", "residential", "property", "properties"]],
   [["course", "college", "school", "mba", "coaching", "admission", "university", "degree", "education", "class"], ["education", "college", "degree", "courses"]],
   [["loan", "credit", "insurance", "invest", "mutual", "bank", "emi"], ["financial", "loans", "insurance", "banking", "investment"]],
-  [["car", "bike", "scooter", "suv", "motor", "vehicle"], ["autos", "vehicles", "motor"]],
-  [["skin", "beauty", "cosmetic", "makeup", "hair", "salon"], ["beauty", "personal", "care"]],
+  [["car", "cars", "bike", "bikes", "scooter", "suv", "motorcycle", "vehicle"], ["autos", "vehicles", "motor"]],
+  [["beauty", "cosmetic", "makeup", "hair", "salon", "skincare"], ["beauty", "cosmetics", "hair"]],
   [["holiday", "tour", "travel", "hotel", "resort", "flight"], ["travel", "hotels", "trips"]],
 ];
 
-/** The topic vocabulary of an account: stems of every word its keywords, research and campaign names use, plus implied topics. */
-export function topicVocabulary(texts: string[]): string[] {
-  const out = new Set<string>();
-  for (const t of texts) for (const w of words(t)) if (w.length >= 3 && !/^\d+$/.test(w)) out.add(stem(w));
-  for (const [cues, topics] of TOPICS) if ([...out].some((w) => cues.some((c) => w.startsWith(c)))) for (const t of topics) out.add(stem(t));
-  return [...out];
+/** An account's topic words: those its keywords, research and campaign names use, and those they imply. */
+export interface TopicVocabulary {
+  direct: string[];
+  implied: string[];
 }
 
-/** In-market segments whose name matches the account's topics, best match first. */
-export function matchSegments(names: string[], vocabulary: string[], limit = 6): string[] {
+export function topicVocabulary(texts: string[]): TopicVocabulary {
+  const direct = new Set<string>();
+  for (const t of texts) for (const w of words(t)) if (w.length >= 3 && !/^\d+$/.test(w)) direct.add(stem(w));
+  // Cues of four letters or more match as prefixes ("cardi" → "cardiologist"); shorter ones only whole ("car", not "care").
+  const cued = (w: string, c: string) => w === c || (c.length >= 4 && w.startsWith(c));
+  const implied = new Set<string>();
+  for (const [cues, topics] of TOPICS) if ([...direct].some((w) => cues.some((c) => cued(w, c)))) for (const t of topics) implied.add(stem(t));
+  return { direct: [...direct], implied: [...implied].filter((w) => !direct.has(w)) };
+}
+
+// Stricter than search-term matching: no typo tolerance, prefixes only for longer words.
+const same = (a: string, b: string) => a === b || (Math.min(a.length, b.length) >= 5 && (a.startsWith(b) || b.startsWith(a)));
+
+/** In-market segments whose name matches the account's topics, best match first. Words the account uses count more than implied ones. */
+export function matchSegments(names: string[], vocab: TopicVocabulary, limit = 6): string[] {
   const scored = names.flatMap((name) => {
     const ws = words(name).filter((w) => w.length >= 3 && !SEGMENT_STOP.has(w)).map(stem);
     if (!ws.length) return [];
-    const hits = ws.filter((w) => vocabulary.some((v) => sameWord(v, w))).length;
-    return hits ? [{ name, score: hits / ws.length + hits * 0.1 }] : [];
+    let score = 0;
+    for (const w of ws) score += vocab.direct.some((v) => same(v, w)) ? 1.1 : vocab.implied.some((v) => same(v, w)) ? 0.5 : 0;
+    // Half-matches like "Health Insurance" for a clinic stay out.
+    return score / ws.length >= 0.3 ? [{ name, score: score / ws.length }] : [];
   });
   return scored.sort((a, b) => b.score - a.score || a.name.length - b.name.length).slice(0, limit).map((s) => s.name);
 }

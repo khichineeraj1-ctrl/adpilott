@@ -323,7 +323,8 @@ function userLists(rows: Row[]): UserList[] {
         displaySize: num(u.sizeForDisplay) || undefined,
       };
     })
-    .filter((l) => l.name)
+    // Google's own auto-built list cannot be added as an audience.
+    .filter((l) => l.name && !/optimi[sz]ed list/i.test(l.name))
     .sort((a, b) => (b.displaySize ?? b.searchSize ?? 0) - (a.displaySize ?? a.searchSize ?? 0))
     .slice(0, 40);
 }
