@@ -2,7 +2,7 @@ import { HISTORY_DAYS, type Dataset } from "../data";
 import { canApply } from "../apply";
 import { brandTokens, isBrandTerm } from "../brand";
 import { buildRecommendations } from "../recommendations";
-import type { Campaign, Change, ChangeOp, Client, DayMetrics, Entities, Objective, Signals } from "../types";
+import type { Campaign, Change, ChangeOp, Client, DayMetrics, Entities, Objective, QsPart, Signals } from "../types";
 import { canSee, getTeam, getUser, getUsers, isOnTeam, roleOf, updateUser, upsertUser, type Viewer } from "./auth";
 import { readJson, removeJson, writeJson } from "./storage";
 
@@ -273,6 +273,8 @@ export interface Reports {
   searchTerms: Row[];
   /** Keywords with quality score over the last 30 days. */
   keywords: Row[];
+  /** Enabled responsive search ads over the last 30 days. */
+  ads: Row[];
 }
 
 /** Pure mapping from raw API rows to the app's model. Kept separate from the network calls so it can be tested. */
@@ -365,6 +367,45 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
     }
   }
   for (const e of entities.values()) e.keywords = e.keywords?.sort((a, b) => b.cost - a.cost).slice(0, 20);
+
+  // Every keyword with spend, for relevance, ad copy, landing page and structure checks.
+  const part = (v: unknown): QsPart | undefined =>
+    v === "BELOW_AVERAGE" ? "below" : v === "AVERAGE" ? "average" : v === "ABOVE_AVERAGE" ? "above" : undefined;
+  for (const row of reports.keywords) {
+    const info = (row.adGroupCriterion?.qualityInfo ?? {}) as Record<string, unknown>;
+    const kw = (row.adGroupCriterion?.keyword ?? {}) as Record<string, unknown>;
+    const id = String(row.campaign?.id);
+    (ent(id).keywordStats ??= []).push({
+      text: String(kw.text ?? ""),
+      match: title(String(kw.matchType ?? "")),
+      adGroup: String(row.adGroup?.name ?? ""),
+      qualityScore: num(info.qualityScore) || undefined,
+      expectedCtr: part(info.searchPredictedCtr),
+      adRelevance: part(info.creativeQualityScore),
+      landingPage: part(info.postClickQualityScore),
+      cost: Math.round(micros(row.metrics?.costMicros)),
+      clicks: num(row.metrics?.clicks),
+      impressions: num(row.metrics?.impressions),
+      conversions: Math.round(num(row.metrics?.conversions) * 10) / 10,
+    });
+  }
+  for (const e of entities.values()) e.keywordStats = e.keywordStats?.sort((a, b) => b.cost - a.cost).slice(0, 300);
+
+  for (const row of reports.ads) {
+    const ad = (row.adGroupAd?.ad ?? {}) as Record<string, unknown>;
+    const rsa = (ad.responsiveSearchAd ?? {}) as { headlines?: { text?: string }[] };
+    const id = String(row.campaign?.id);
+    (ent(id).rsas ??= []).push({
+      adGroup: String(row.adGroup?.name ?? ""),
+      headlines: (rsa.headlines ?? []).map((h) => String(h.text ?? "")).filter(Boolean),
+      strength: (row.adGroupAd?.adStrength as string | undefined) || undefined,
+      finalUrl: (ad.finalUrls as string[] | undefined)?.[0],
+      impressions: num(row.metrics?.impressions),
+      clicks: num(row.metrics?.clicks),
+      cost: Math.round(micros(row.metrics?.costMicros)),
+      conversions: Math.round(num(row.metrics?.conversions) * 10) / 10,
+    });
+  }
   for (const [id, q] of quality) sig(id).qualityScore = Math.round((q.weighted / q.cost) * 10) / 10;
 
   const campaigns: Campaign[] = [];
@@ -446,7 +487,7 @@ async function fetchReports(token: string, account: GoogleAccount, from: string,
   // one (no search campaigns, say) should still sync.
   const optional = (gaql: string) => q(gaql).catch(() => [] as Row[]);
 
-  const [daily, impressionShare, searchTerms, keywords] = await Promise.all([
+  const [daily, impressionShare, searchTerms, keywords, ads] = await Promise.all([
     q(`SELECT campaign.id, campaign.name, campaign.status, campaign.resource_name, campaign.campaign_budget, campaign.bidding_strategy,
               campaign.advertising_channel_type, campaign.bidding_strategy_type,
               campaign.maximize_conversion_value.target_roas, campaign.target_roas.target_roas,
@@ -462,13 +503,21 @@ async function fetchReports(token: string, account: GoogleAccount, from: string,
     optional(`SELECT campaign.id, search_term_view.search_term, metrics.cost_micros, metrics.clicks, metrics.conversions
               FROM search_term_view
               WHERE segments.date DURING LAST_30_DAYS AND metrics.cost_micros > 0`),
-    optional(`SELECT campaign.id, ad_group_criterion.resource_name, ad_group_criterion.keyword.text,
+    optional(`SELECT campaign.id, ad_group.name, ad_group_criterion.resource_name, ad_group_criterion.keyword.text,
                      ad_group_criterion.keyword.match_type, ad_group_criterion.quality_info.quality_score,
-                     metrics.cost_micros, metrics.conversions
+                     ad_group_criterion.quality_info.search_predicted_ctr, ad_group_criterion.quality_info.creative_quality_score,
+                     ad_group_criterion.quality_info.post_click_quality_score,
+                     metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions
               FROM keyword_view
               WHERE segments.date DURING LAST_30_DAYS AND metrics.cost_micros > 0`),
+    optional(`SELECT campaign.id, ad_group.name, ad_group_ad.ad.id, ad_group_ad.ad_strength, ad_group_ad.ad.final_urls,
+                     ad_group_ad.ad.responsive_search_ad.headlines,
+                     metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions
+              FROM ad_group_ad
+              WHERE segments.date DURING LAST_30_DAYS AND ad_group_ad.status = 'ENABLED'
+                AND ad_group_ad.ad.type = 'RESPONSIVE_SEARCH_AD' AND campaign.status = 'ENABLED'`),
   ]);
-  return { daily, impressionShare, searchTerms, keywords };
+  return { daily, impressionShare, searchTerms, keywords, ads };
 }
 
 const MAX_ACCOUNTS = 25;

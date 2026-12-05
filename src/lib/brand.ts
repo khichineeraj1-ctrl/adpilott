@@ -16,7 +16,7 @@ const GENERIC = new Set(
   ).split(" "),
 );
 
-const words = (s: string) =>
+export const words = (s: string) =>
   s
     .toLowerCase()
     .normalize("NFD")
@@ -32,7 +32,7 @@ export function brandTokens(...names: string[]): string[] {
 }
 
 /** Levenshtein distance, stopping early once it passes `max`. */
-function within(a: string, b: string, max: number) {
+export function within(a: string, b: string, max: number) {
   if (Math.abs(a.length - b.length) > max) return false;
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {

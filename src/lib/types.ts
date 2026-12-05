@@ -57,6 +57,38 @@ export interface Entities {
   keywords?: { text: string; match: string; qualityScore: number; cost: number; conversions: number; resource?: string }[];
   ads?: { name: string; format: string; spend: number; ctr: number; ageDays: number; hookRate?: number }[];
   adSets?: { name: string; weeklyResults: number; dailyBudget: number }[];
+  /** Google: every keyword that spent in 30 days, with its ad group and quality score parts. */
+  keywordStats?: KeywordStat[];
+  /** Google: enabled responsive search ads with 30-day results. */
+  rsas?: SearchAd[];
+}
+
+/** Google's rating of one quality score component. */
+export type QsPart = "below" | "average" | "above";
+
+export interface KeywordStat {
+  text: string;
+  match: string;
+  adGroup: string;
+  qualityScore?: number;
+  expectedCtr?: QsPart;
+  adRelevance?: QsPart;
+  landingPage?: QsPart;
+  cost: number;
+  clicks: number;
+  impressions: number;
+  conversions: number;
+}
+
+export interface SearchAd {
+  adGroup: string;
+  headlines: string[];
+  strength?: string; // POOR, AVERAGE, GOOD, EXCELLENT
+  finalUrl?: string;
+  impressions: number;
+  clicks: number;
+  cost: number;
+  conversions: number;
 }
 
 export interface Campaign {

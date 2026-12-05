@@ -1,6 +1,7 @@
-import { brandTokens, isBrandTerm } from "./brand";
+import { brandTokens } from "./brand";
+import { classifyTerm, sameWord, themeLabel, themes, vocabularyOf } from "./keywords";
 import { metric, money, pacing, pct, shortDate, totals } from "./metrics";
-import type { Campaign, Change, Client, Recommendation, Severity } from "./types";
+import type { Campaign, Change, Client, KeywordStat, Recommendation, SearchAd, Severity } from "./types";
 
 /**
  * The recommendation engine. Each rule encodes how a senior performance
@@ -49,19 +50,64 @@ function targetChange(c: Campaign, to: number, note?: string): Change {
   };
 }
 
-function negativeChanges(c: Campaign, client: Client): Change[] {
+/**
+ * Zero-conversion search terms sorted by what to do with them. Only junk
+ * ("jobs", "free", "course") and terms unrelated to every keyword in the
+ * campaign are negatives; brand terms and terms about what the campaign sells
+ * are kept, because blocking them would switch the campaign off.
+ */
+function splitTerms(c: Campaign, client: Client) {
   const brand = brandTokens(client.name);
-  return (c.entities?.searchTerms ?? [])
-    .filter((t) => t.conversions === 0 && !isBrandTerm(t.term, brand))
-    .sort((a, b) => b.cost - a.cost)
+  const vocab = vocabularyOf((c.entities?.keywordStats ?? []).map((k) => k.text), c.name);
+  const groups = { brand: [], junk: [], irrelevant: [], relevant: [] } as Record<"brand" | "junk" | "irrelevant" | "relevant", NonNullable<Campaign["entities"]>["searchTerms"] & object>;
+  for (const t of c.entities?.searchTerms ?? []) if (t.conversions === 0) groups[classifyTerm(t.term, vocab, brand)].push(t);
+  return groups;
+}
+
+function negativeChanges(c: Campaign, client: Client): Change[] {
+  const g = splitTerms(c, client);
+  return [...g.junk.map((t) => ({ t, why: "Not a customer search" })), ...g.irrelevant.map((t) => ({ t, why: "Unrelated to every keyword" }))]
+    .sort((a, b) => b.t.cost - a.t.cost)
     .slice(0, 10)
-    .map((t) => ({
+    .map(({ t, why }) => ({
       action: "Add negative",
       item: `"${t.term}"`,
       to: "Phrase match · campaign level",
-      note: `${money(t.cost)} · ${t.clicks} clicks · 0 conversions`,
+      note: `${why} · ${money(t.cost)} · ${t.clicks} clicks · 0 conversions`,
       op: c.platform === "google" ? { type: "negative" as const, campaignId: c.id, text: t.term } : undefined,
     }));
+}
+
+const sum = <T,>(list: T[], f: (t: T) => number) => list.reduce((a, t) => a + f(t), 0);
+const ctrOf = (x: { clicks: number; impressions: number }) => (x.impressions > 0 ? x.clicks / x.impressions : 0);
+const STRENGTH: Record<string, string> = { POOR: "Poor", AVERAGE: "Average", GOOD: "Good", EXCELLENT: "Excellent" };
+
+/** Share of keyword spend whose quality score component Google rates below average. */
+function belowShare(kws: KeywordStat[], part: "expectedCtr" | "adRelevance" | "landingPage") {
+  const rated = kws.filter((k) => k[part]);
+  const cost = sum(rated, (k) => k.cost);
+  return cost > 0 ? sum(rated.filter((k) => k[part] === "below"), (k) => k.cost) / cost : 0;
+}
+
+/** Ads to rewrite or strengthen, and ad groups running a single ad. */
+function adCopyChanges(ads: SearchAd[], kws: KeywordStat[]): Change[] {
+  const out: Change[] = [];
+  const avg = ctrOf({ clicks: sum(ads, (a) => a.clicks), impressions: sum(ads, (a) => a.impressions) });
+  const label = (a: SearchAd) => `Ad in "${a.adGroup}"${a.headlines[0] ? ` — "${a.headlines[0]}"` : ""}`;
+  for (const a of [...ads].filter((a) => a.impressions >= 500 && ctrOf(a) < avg * 0.7).sort((a, b) => b.cost - a.cost).slice(0, 5)) {
+    out.push({ action: "Rewrite ad", item: label(a), from: `CTR ${pct(ctrOf(a) * 100, 2)}`, to: `At least the campaign's ${pct(avg * 100, 2)}`, note: `${a.impressions.toLocaleString("en-IN")} impressions · ${money(a.cost)}` });
+  }
+  for (const a of ads.filter((a) => a.strength === "POOR" || a.strength === "AVERAGE").sort((a, b) => b.cost - a.cost).slice(0, 5)) {
+    out.push({ action: "Improve ad strength", item: label(a), from: `${STRENGTH[a.strength!]} · ${a.headlines.length} headline${a.headlines.length === 1 ? "" : "s"}`, to: "Good or Excellent · 12–15 headlines with the keywords" });
+  }
+  const perGroup = new Map<string, number>();
+  for (const a of ads) perGroup.set(a.adGroup, (perGroup.get(a.adGroup) ?? 0) + 1);
+  for (const [group, n] of perGroup) if (n === 1) out.push({ action: "Add ad", item: `Ad group "${group}"`, from: "1 responsive search ad", to: "2 ads with different angles (offer vs trust)" });
+  for (const k of kws.filter((k) => k.expectedCtr === "below" || k.adRelevance === "below").slice(0, 6)) {
+    const which = [k.expectedCtr === "below" && "expected CTR", k.adRelevance === "below" && "ad relevance"].filter(Boolean).join(" + ");
+    out.push({ action: "Put in headlines", item: `${k.text} (${k.match.toLowerCase()})`, from: `${which} below average`, to: `"${k.text}" in 2 headlines of the "${k.adGroup}" ads`, note: `${money(k.cost)} · QS ${k.qualityScore ?? "–"}/10` });
+  }
+  return out;
 }
 
 function keywordChanges(c: Campaign): Change[] {
@@ -155,7 +201,7 @@ function brokenSince(c: Campaign) {
   return { from: c.daily[i].date, to: c.daily[c.daily.length - 1].date, days: c.daily.length - i };
 }
 
-function campaignRules(c: Campaign, client: Client): (Draft & { rule: string })[] {
+function campaignRules(c: Campaign, client: Client, peers: Campaign[]): (Draft & { rule: string })[] {
   const out: (Draft & { rule: string })[] = [];
   const s = c.signals;
   const t30 = totals([c], 30);
@@ -277,33 +323,76 @@ function campaignRules(c: Campaign, client: Client): (Draft & { rule: string })[
     });
   }
 
-  // --- 4. Search waste. Skipped when every listed term turns out to be the brand
-  // (data synced before brand terms were left out of the waste figure).
+  // --- 4. Search waste: only junk and unrelated terms. Searches for what the
+  // campaign sells that have not converted point at the page, not the keywords.
+  const terms = splitTerms(c, client);
+  const listedCost = sum(c.entities?.searchTerms ?? [], (t) => t.cost);
   const negatives = negativeChanges(c, client);
-  if ((s.wastedSearchPct ?? 0) >= 15 && !(c.entities?.searchTerms?.length && !negatives.length)) {
-    const saved = t30.spend * (s.wastedSearchPct! / 100) * 0.7;
+  const wasteShare = c.entities?.searchTerms?.length
+    ? Math.round(((s.wastedSearchPct ?? 0) * sum([...terms.junk, ...terms.irrelevant], (t) => t.cost)) / Math.max(1, listedCost))
+    : s.wastedSearchPct ?? 0;
+  if (wasteShare >= 10 && negatives.length) {
+    const wasted = t30.spend * wasteShare / 100;
+    const saved = wasted * 0.7;
     out.push({
       rule: "negatives",
       changes: negatives,
       category: "Keywords",
       severity: "medium",
-      title: `${s.wastedSearchPct}% of spend goes to search terms that never convert`,
-      diagnosis: `Over 30 days, ${money(t30.spend * s.wastedSearchPct! / 100)} went to queries with zero ${unit}. That is well above the 8–10% you would expect from healthy exploration.`,
-      why: "Broad match plus smart bidding needs guard rails. Without negatives it keeps paying for informational and irrelevant queries, and the wasted clicks drag down the campaign's average enough to make the bidder under-bid on good terms.",
+      title: `About ${wasteShare}% of spend goes to searches unrelated to this campaign`,
+      diagnosis: `Over 30 days roughly ${money(wasted)} went to searches that are not about what this campaign advertises (jobs, free, courses, other services) and never converted.${terms.relevant.length ? ` Searches for the campaign's own services that have not converted yet are left out on purpose: blocking them would stop the campaign.` : ""}`,
+      why: "Broad and phrase match pull in queries that only share a word with your keywords. Each one costs a click and teaches the bidder the wrong lesson about who converts.",
       actions: [
         "Add the terms listed above as phrase-match negatives at campaign level.",
-        "Then scan the rest of the 30-day search terms report (0 conversions, sorted by cost) for the same themes: jobs, free, DIY, how-to, competitor support.",
-        "Put recurring themes into a shared negative list so new campaigns inherit them.",
-        "Leave terms with fewer than ~2× target CPA in spend alone — they have not had a fair chance yet.",
+        "Put recurring themes (jobs, free, course, salary) in a shared negative list for every campaign.",
+        "Do not negate searches for the services you sell just because they have not converted yet: fix the page or tracking instead.",
       ],
-      watch: "Wasted share should fall below 10% within two weeks with no loss of conversions.",
+      watch: "Unrelated search spend should fall below 5% within two weeks with no loss of conversions.",
       impact: `≈ ${money(saved)} saved / month`,
       impactValue: saved,
       confidence: "High",
-      effort: "45 min",
+      effort: "20 min",
       evidence: [
-        { label: "Wasted spend share", value: `${s.wastedSearchPct}%` },
-        { label: "Wasted spend (30d)", value: money(t30.spend * s.wastedSearchPct! / 100) },
+        { label: "Unrelated spend share", value: `${wasteShare}%` },
+        { label: "Unrelated spend (30d)", value: money(wasted) },
+      ],
+    });
+  }
+
+  // --- 4b. Relevant searches, no conversions: the landing page or tracking is the problem.
+  const relevantCost = sum(terms.relevant, (t) => t.cost);
+  const convRate = t30.clicks > 0 ? t30.conversions / t30.clicks : 0;
+  const activeDays = c.daily.slice(-30).filter((d) => d.spend > 0).length;
+  if (c.platform === "google" && c.channel === "Search" && t30.spend >= 3000 && t30.clicks >= 60 && convRate < 0.02 && relevantCost >= listedCost * 0.5 && relevantCost > 0) {
+    const young = activeDays < 14;
+    out.push({
+      rule: "relevant-no-conversions",
+      changes: [
+        ...terms.relevant.slice(0, 5).map((t) => ({ action: "Keep", item: `"${t.term}"`, to: "Do not add as negative", note: `On-topic search · ${money(t.cost)} · ${t.clicks} clicks` })),
+        { action: "Check", item: "Conversion action (form, call, WhatsApp)", to: "Fires once per real enquiry; test it today" },
+        { action: "Check", item: "Landing page", to: "Matches the search, loads under 3s on mobile, form and call button above the fold" },
+        { action: "Add", item: "Call asset + call conversion", to: "Count calls from ads and from the site as conversions" },
+      ],
+      category: "Landing page",
+      severity: young ? "medium" : "high",
+      title: `People are searching for exactly this service, but only ${pct(convRate * 100, 1)} of clicks convert`,
+      diagnosis: `${money(t30.spend)} bought ${Math.round(t30.clicks)} clicks and ${Math.round(t30.conversions)} ${unit} in 30 days. Most of the spend went to searches for what this campaign sells (such as "${terms.relevant[0].term}"), so the traffic is right; something after the click is losing it.${young ? ` The campaign has only spent on ${activeDays} days, so part of this is still learning.` : ""}`,
+      why: "Negating on-topic searches would make the numbers look tidier while switching off the demand you are paying to reach. For a clinic or service business, 5–10% of clicks becoming calls or forms is normal; well below that usually means calls are not tracked, the form is broken or hard to find, or the page does not answer what was searched.",
+      actions: [
+        "Submit the landing page form and call the number on it yourself; confirm both appear as conversions in Google Ads within a few hours.",
+        "Make sure calls are counted: add a call asset and a website call conversion.",
+        "Open the landing page on a phone: the service searched for, a call button and a short form should all be visible without scrolling.",
+        "Keep these searches running; add negatives only for jobs, courses and unrelated services.",
+      ],
+      watch: "Conversion rate should rise towards 5% within two weeks of fixing tracking or the page. Judge the keywords only after that.",
+      impact: `${money(relevantCost)} of on-topic spend protected`,
+      impactValue: t30.spend * 0.5,
+      confidence: young ? "Medium" : "High",
+      effort: "1 hour + dev",
+      evidence: [
+        { label: "Conversion rate (30d)", value: pct(convRate * 100, 1) },
+        { label: "Clicks (30d)", value: Math.round(t30.clicks).toLocaleString("en-IN") },
+        { label: "Days with spend", value: String(activeDays) },
       ],
     });
   }
@@ -337,6 +426,272 @@ function campaignRules(c: Campaign, client: Client): (Draft & { rule: string })[
         { label: "Avg. CPC", value: money(metric(t30, "cpc")) },
       ],
     });
+  }
+
+  // --- 5b. Budget, bids and bid strategy for campaigns without a bid target.
+  const google = c.platform === "google";
+  const kws = c.entities?.keywordStats ?? [];
+  const ads = c.entities?.rsas ?? [];
+  const peerT = totals(peers.filter((p) => p.objective === c.objective), 30);
+  const peerCpa = metric(peerT, "cpa");
+  const efficient = c.objective === "sales" ? roas30 >= metric(peerT, "roas") * 0.9 : t30.conversions >= 3 && cpa30 <= peerCpa * 1.1;
+
+  if (google && !c.target && (s.lostIsBudget ?? 0) >= 20 && t30.conversions >= 5 && efficient) {
+    const newBudget = round(c.dailyBudget * 1.2, 100);
+    out.push({
+      rule: "budget-capped",
+      changes: [budgetChange(c, newBudget, `Losing ${s.lostIsBudget}% of impressions to budget`)],
+      category: "Budget",
+      severity: "high",
+      title: `Raise budget 20% — it runs out of money while converting at or better than the account`,
+      diagnosis: `The campaign misses ${s.lostIsBudget}% of the impressions it could win because the budget runs out, and its ${c.objective === "sales" ? `${x(roas30)} ROAS` : `${money(cpa30)} cost per ${unit === "leads" ? "lead" : "conversion"}`} is in line with or better than the rest of the account.`,
+      why: "Demand is already there and the campaign already wins when it shows. Lost impression share to budget on an efficient campaign is the cheapest growth in the account.",
+      actions: [`Increase the daily budget from ${money(c.dailyBudget)} to ${money(newBudget)}.`, "Change nothing else this week.", "Repeat in 7 days if cost per result stays within 15%."],
+      watch: "Spend should rise within 2 days; cost per result usually rises a little at the margin.",
+      impact: `≈ +${Math.round(t30.conversions * 0.15)} ${unit} / month`,
+      impactValue: t30.spend * 0.15,
+      confidence: "High",
+      effort: "5 min",
+      evidence: [
+        { label: "Lost IS (budget)", value: `${s.lostIsBudget}%` },
+        { label: "Budget used", value: pct(util * 100, 0) },
+        { label: c.objective === "sales" ? "ROAS (30d)" : "Cost / result (30d)", value: c.objective === "sales" ? x(roas30) : money(cpa30) },
+      ],
+    });
+  }
+
+  if (google && c.channel === "Search" && !c.target && util < 0.6 && t30.spend > 0 && c.dailyBudget > 0) {
+    const rankBound = (s.lostIsRank ?? 0) >= 40;
+    out.push({
+      rule: "underspend",
+      changes: rankBound
+        ? [{ action: "Raise", item: /Manual/.test(c.bidStrategy) ? "Keyword max CPC bids" : "Bids", from: c.bidStrategy, to: "+15% on keywords with QS 6+", note: `Losing ${s.lostIsRank}% of impressions to ad rank` }]
+        : [
+            { action: "Add", item: "Keywords", to: "Close variants and service names people search for (see search terms that converted)" },
+            { action: "Broaden", item: "Exact-match keywords", to: "Phrase match, with negatives in place" },
+            { action: "Check", item: "Location radius and ad schedule", to: "Not narrower than where patients or customers come from" },
+          ],
+      category: rankBound ? "Bidding" : "Keywords",
+      severity: "medium",
+      title: `Spends only ${pct(util * 100, 0)} of its ${money(c.dailyBudget)} daily budget`,
+      diagnosis: rankBound
+        ? `The campaign spends ${money(t7.spend / 7)} a day of ${money(c.dailyBudget)} and loses ${s.lostIsRank}% of impressions to ad rank: it is bidding too low or quality is too weak to enter auctions.`
+        : `The campaign spends ${money(t7.spend / 7)} a day of ${money(c.dailyBudget)} without losing much to ad rank, so it is running out of searches to show on: the keyword list or targeting is too narrow.`,
+      why: "Unspent budget is approved money not working, and the client sees fewer leads than they paid for. The fix depends on whether auctions are being lost (bids, quality) or never entered (keywords, targeting).",
+      actions: rankBound
+        ? ["Raise bids about 15% on keywords with quality score 6 or more.", "For keywords below 5, fix the ad copy and landing page first (see the quality recommendations)."]
+        : ["Add keywords for every service and its common spellings.", "Move tight exact-match keywords to phrase match.", "Widen the location radius or ad schedule if they are restricted."],
+      watch: "Daily spend should reach 85% of budget within a week without cost per result rising more than 15%.",
+      impact: `≈ ${money(c.dailyBudget * (1 - util) * 30)} / month of budget put to work`,
+      impactValue: c.dailyBudget * (1 - util) * 30 * 0.4,
+      confidence: "Medium",
+      effort: "30 min",
+      evidence: [
+        { label: "Budget used (7d)", value: pct(util * 100, 0) },
+        { label: "Lost IS (rank)", value: s.lostIsRank !== undefined ? `${s.lostIsRank}%` : "–" },
+        { label: "Lost IS (budget)", value: s.lostIsBudget !== undefined ? `${s.lostIsBudget}%` : "–" },
+      ],
+    });
+  }
+
+  const manual = /Manual CPC|Maximise clicks|Enhanced/i.test(c.bidStrategy);
+  const smart = /Maximise conversions|Maximise conversion value|Target CPA|Target ROAS/i.test(c.bidStrategy);
+  if (google && manual && t30.conversions >= 15) {
+    out.push({
+      rule: "bid-strategy-upgrade",
+      changes: [{ action: "Switch", item: "Bid strategy", from: c.bidStrategy, to: "Maximise conversions", note: `${Math.round(t30.conversions)} ${unit} in 30 days is enough for smart bidding` }],
+      category: "Bidding",
+      severity: "medium",
+      title: `Move to Maximise conversions — ${Math.round(t30.conversions)} ${unit} a month is enough data`,
+      diagnosis: `The campaign is on ${c.bidStrategy} but records ${Math.round(t30.conversions)} ${unit} a month. With that much signal, Google's bidder can price each search by its chance of converting, which manual bids cannot.`,
+      why: "Manual and click-based bidding pays the same for a search that converts at 15% and one at 1%. Smart bidding shifts spend to the searches, times and devices that convert.",
+      actions: ["Switch the bid strategy to Maximise conversions.", "After 30 conversions on the new strategy, add a target CPA about 10% above the actual cost per result.", "Do not change budgets or keywords during the first 2 weeks."],
+      watch: "Expect 1–2 weeks of learning; judge on cost per result over 30 days.",
+      impact: "≈ 10–20% lower cost per result once learning ends",
+      impactValue: t30.spend * 0.15,
+      confidence: "Medium",
+      effort: "5 min",
+      evidence: [{ label: "Conversions (30d)", value: String(Math.round(t30.conversions)) }, { label: "Current bidding", value: c.bidStrategy }],
+    });
+  } else if (google && smart && !c.target && t30.conversions >= 30) {
+    const tcpa = round(cpa30 * 1.1, 10);
+    out.push({
+      rule: "add-target",
+      changes: [{ action: "Add", item: c.objective === "sales" ? "Target ROAS" : "Target CPA", to: c.objective === "sales" ? x(roas30 * 0.9) : money(tcpa), note: `Actual over 30 days: ${c.objective === "sales" ? x(roas30) : money(cpa30)}` }],
+      category: "Bidding",
+      severity: "opportunity",
+      title: `Add a ${c.objective === "sales" ? "target ROAS" : "target CPA"} to keep cost per result in check`,
+      diagnosis: `The campaign has ${Math.round(t30.conversions)} ${unit} in 30 days on ${c.bidStrategy} with no target, so nothing stops cost per result rising as the budget grows.`,
+      why: "Without a target the bidder spends the whole budget on the most conversions it can find, whatever each costs. A target set just above today's actual protects efficiency without choking volume.",
+      actions: [`Set the target at ${c.objective === "sales" ? x(roas30 * 0.9) : money(tcpa)}, about 10% looser than today's actual.`, "Tighten it in 10–15% steps every two weeks if volume holds."],
+      watch: "Volume should hold within 10% in the first two weeks.",
+      impact: "Cost per result protected as budget grows",
+      impactValue: t30.spend * 0.05,
+      confidence: "Medium",
+      effort: "5 min",
+      evidence: [{ label: "Conversions (30d)", value: String(Math.round(t30.conversions)) }, { label: c.objective === "sales" ? "ROAS (30d)" : "Cost / result", value: c.objective === "sales" ? x(roas30) : money(cpa30) }],
+    });
+  } else if (google && smart && t30.conversions >= 1 && t30.conversions < 10 && activeDays >= 21 && t30.spend >= 5000) {
+    out.push({
+      rule: "too-little-data",
+      changes: [{ action: "Consider", item: "Bid strategy", from: c.bidStrategy, to: "Maximise clicks with a max CPC cap, or merge with a similar campaign", note: `${Math.round(t30.conversions)} ${unit} in 30 days` }],
+      category: "Bidding",
+      severity: "medium",
+      title: `Only ${Math.round(t30.conversions)} ${unit} in 30 days — too few for ${c.bidStrategy}`,
+      diagnosis: `Smart bidding needs roughly 15–30 conversions a month per campaign to learn. With ${Math.round(t30.conversions)}, it is bidding on very little information.`,
+      why: "With thin data the bidder swings between overbidding and stalling. Either give it more conversions (merge campaigns, count calls) or bid on clicks with a cap until volume grows.",
+      actions: ["First make sure calls and form fills are all counted as conversions.", "If volume stays this low, merge with a similar campaign or switch to Maximise clicks with a max CPC cap."],
+      watch: "Steadier daily spend and cost per click within two weeks.",
+      impact: "More stable delivery",
+      impactValue: t30.spend * 0.08,
+      confidence: "Medium",
+      effort: "15 min",
+      evidence: [{ label: "Conversions (30d)", value: String(Math.round(t30.conversions)) }, { label: "Spend (30d)", value: money(t30.spend) }],
+    });
+  }
+
+  if (google && (s.lostIsRank ?? 0) >= 30 && (s.qualityScore ?? 0) >= 7 && efficient) {
+    out.push({
+      rule: "rank-bid",
+      changes: c.target
+        ? [targetChange(c, c.target.kind === "roas" ? Math.round(c.target.value * 0.9 * 10) / 10 : round(c.target.value * 1.1, 10), `Losing ${s.lostIsRank}% of impressions to rank`)]
+        : [{ action: "Raise", item: "Bids", to: "+10–15%", note: `Losing ${s.lostIsRank}% of impressions to rank with QS ${s.qualityScore}/10` }],
+      category: "Bidding",
+      severity: "medium",
+      title: `Losing ${s.lostIsRank}% of auctions on bid, with good quality and good results`,
+      diagnosis: `Quality score is ${s.qualityScore}/10 and cost per result is in line with the account, yet ${s.lostIsRank}% of impressions are lost to ad rank. Here the limit is the bid, not relevance.`,
+      why: "With strong quality each extra rupee of bid buys position cheaply. This is profitable volume being left to competitors.",
+      actions: ["Raise bids (or loosen the target) by about 10%.", "Re-check after 7 days and repeat if cost per result holds."],
+      watch: "Impression share up, cost per result within 15% of today.",
+      impact: `≈ +${Math.round(t30.conversions * 0.15)} ${unit} / month`,
+      impactValue: t30.spend * 0.12,
+      confidence: "Medium",
+      effort: "5 min",
+      evidence: [{ label: "Lost IS (rank)", value: `${s.lostIsRank}%` }, { label: "Quality score", value: `${s.qualityScore}/10` }],
+    });
+  }
+
+  // --- 5c. Ad copy: low CTR ads, weak ad strength, single-ad groups, keywords missing from headlines.
+  if (google && c.channel === "Search" && (ads.length || kws.length)) {
+    const copy = adCopyChanges(ads, kws);
+    const ctrBelow = belowShare(kws, "expectedCtr");
+    const relBelow = belowShare(kws, "adRelevance");
+    if (copy.length && (copy.length >= 2 || ctrBelow >= 0.25 || relBelow >= 0.25)) {
+      const ctr = ctrOf({ clicks: sum(ads, (a) => a.clicks), impressions: sum(ads, (a) => a.impressions) }) || metric(t30, "ctr");
+      out.push({
+        rule: "ad-copy",
+        changes: copy,
+        category: "Creative",
+        severity: ctrBelow >= 0.4 || relBelow >= 0.4 ? "high" : "medium",
+        title: `Ad copy is holding back CTR and quality score`,
+        diagnosis: `Campaign CTR is ${pct(ctr * 100, 2)}. Google rates expected CTR below average on ${pct(ctrBelow * 100, 0)} of keyword spend and ad relevance below average on ${pct(relBelow * 100, 0)}.${ads.length ? ` ${ads.length} active responsive search ads were checked.` : ""}`,
+        why: "Expected CTR and ad relevance are two of the three parts of quality score. Ads that do not repeat what was searched get fewer clicks and a higher cost per click for the same position.",
+        actions: [
+          "Rewrite the ads listed above: put the searched service in the first headline and pin it.",
+          "Give each ad 12–15 headlines covering service, location, trust (years, doctors, reviews) and the offer or next step.",
+          "Run two ads per ad group with different angles and keep the better one after 4 weeks.",
+          "Match descriptions to the landing page so the click lands on what the ad promised.",
+        ],
+        watch: "CTR should rise within two weeks; quality score components update in 1–2 weeks.",
+        impact: "≈ 10–20% more clicks for the same spend",
+        impactValue: t30.spend * 0.12,
+        confidence: "Medium",
+        effort: "2 hours",
+        evidence: [
+          { label: "CTR (30d)", value: pct(ctr * 100, 2) },
+          { label: "Expected CTR below avg.", value: `${pct(ctrBelow * 100, 0)} of spend` },
+          { label: "Ad relevance below avg.", value: `${pct(relBelow * 100, 0)} of spend` },
+        ],
+      });
+    }
+
+    // --- 5d. Landing page relevance from quality score, and one page serving several themes.
+    const lpBelow = belowShare(kws, "landingPage");
+    const brand = brandTokens(client.name);
+    const groupTheme = new Map<string, string>();
+    for (const t of themes(kws, brand)) for (const k of t.keywords) groupTheme.set(k.adGroup, groupTheme.get(k.adGroup) ?? themeLabel(t));
+    const byUrl = new Map<string, Set<string>>();
+    for (const a of ads) if (a.finalUrl && groupTheme.get(a.adGroup)) (byUrl.get(a.finalUrl) ?? byUrl.set(a.finalUrl, new Set()).get(a.finalUrl)!).add(groupTheme.get(a.adGroup)!);
+    const shared = [...byUrl].filter(([, set]) => set.size >= 2);
+    if (lpBelow >= 0.25 || shared.length) {
+      out.push({
+        rule: "landing-page",
+        changes: [
+          ...kws.filter((k) => k.landingPage === "below").slice(0, 6).map((k) => ({ action: "Fix landing page", item: `${k.text} (${k.match.toLowerCase()})`, from: "Landing page experience below average", to: `A page about "${k.text}" with call and form above the fold`, note: `${money(k.cost)} · QS ${k.qualityScore ?? "–"}/10` })),
+          ...shared.map(([url, set]) => ({ action: "Split landing page", item: url, from: `One page for ${[...set].join(", ")}`, to: "One page per service, each named in its headline" })),
+        ],
+        category: "Landing page",
+        severity: lpBelow >= 0.5 ? "high" : "medium",
+        title: lpBelow >= 0.25 ? `Landing page experience is below average on ${pct(lpBelow * 100, 0)} of keyword spend` : "Several services send clicks to the same page",
+        diagnosis: `${lpBelow >= 0.25 ? `Google rates the landing page below average for keywords carrying ${pct(lpBelow * 100, 0)} of spend. ` : ""}${shared.length ? `${shared.length} landing page${shared.length > 1 ? "s serve" : " serves"} ads for different services, so the page cannot match what each person searched.` : ""}`,
+        why: "Landing page experience is the third part of quality score and the biggest driver of conversion rate. A page that names the exact service searched, loads fast on mobile and makes calling easy converts several times better than a general page.",
+        actions: [
+          "Give each service its own page: the service in the headline, doctors or proof, a call button and a 3-field form.",
+          "Get mobile load time under 3 seconds (compress images, remove unused scripts).",
+          "Point each ad group's ads at its matching page.",
+        ],
+        watch: "Landing page rating updates in 1–2 weeks; conversion rate should rise first.",
+        impact: "≈ 15–30% higher conversion rate",
+        impactValue: t30.spend * 0.2,
+        confidence: "Medium",
+        effort: "Dev work",
+        evidence: [
+          { label: "Landing page below avg.", value: `${pct(lpBelow * 100, 0)} of spend` },
+          { label: "Pages shared by services", value: String(shared.length) },
+        ],
+      });
+    }
+
+    // --- 5e. Structure: ad groups mixing services, brand mixed with generic.
+    const structure: Change[] = [];
+    const groups = new Map<string, KeywordStat[]>();
+    for (const k of kws) (groups.get(k.adGroup) ?? groups.set(k.adGroup, []).get(k.adGroup)!).push(k);
+    for (const [group, list] of groups) {
+      const cost = sum(list, (k) => k.cost);
+      const big = themes(list, brand).filter((t) => t.cost >= cost * 0.1 && t.name !== "general" && t.name !== "brand");
+      if (big.length >= 2 && big[0].cost <= cost * 0.85 && cost >= 1000) {
+        structure.push({ action: "Split ad group", item: `"${group}"`, from: `${list.length} keywords, ${big.length} services mixed`, to: big.map((t) => `${themeLabel(t)} (${t.keywords.length} kw)`).join(" · "), note: `${money(cost)} in 30 days` });
+      } else if (list.length > 25) {
+        structure.push({ action: "Split ad group", item: `"${group}"`, from: `${list.length} keywords`, to: "Smaller ad groups of 5–15 closely related keywords" });
+      }
+    }
+    const all = themes(kws, brand);
+    const brandTheme = all.find((t) => t.name === "brand");
+    const total = sum(kws, (k) => k.cost);
+    if (brandTheme && total > 0 && brandTheme.cost >= total * 0.1 && brandTheme.cost <= total * 0.9) {
+      structure.push({ action: "Move", item: `${brandTheme.keywords.length} brand keyword${brandTheme.keywords.length === 1 ? "" : "s"}`, from: `Mixed into "${c.name}"`, to: "Their own Brand campaign with its own budget", note: `${pct((brandTheme.cost / total) * 100, 0)} of keyword spend` });
+    }
+    const services = all.filter((t) => t.name !== "brand" && t.name !== "general" && t.cost >= total * 0.15);
+    const cpas = services.map((t) => sum(t.keywords, (k) => k.cost) / Math.max(0.5, sum(t.keywords, (k) => k.conversions)));
+    if (services.length >= 3 && Math.max(...cpas) >= Math.min(...cpas) * 2 && sum(kws, (k) => k.conversions) >= 5) {
+      structure.push({ action: "Split campaign", item: `"${c.name}"`, from: `${services.length} services sharing one budget`, to: services.map((t, i) => `${themeLabel(t)} (${money(cpas[i])}/result)`).join(" · ") });
+    }
+    if (structure.length) {
+      out.push({
+        rule: "structure",
+        changes: structure,
+        category: "Structure",
+        severity: "medium",
+        title: "Campaign structure mixes services that need their own ads and budgets",
+        diagnosis: `Keywords for different services share ad groups or a budget, so one ad and one landing page have to serve them all, and the budget drifts to whichever service is cheapest to click rather than most valuable.`,
+        why: "One service per ad group lets the ad and page say exactly what was searched, which lifts CTR, quality score and conversion rate. Separate campaigns for services with very different costs let you fund each by its value.",
+        actions: [
+          "Create one ad group per service shown above, moving the keywords listed.",
+          "Write ads and choose a landing page for each new ad group.",
+          "Keep brand keywords in their own campaign so they do not hide how generic search performs.",
+          "Pause the old ad group only once the new ones are serving.",
+        ],
+        watch: "CTR and quality score should improve within 2–3 weeks of the new ad groups going live.",
+        impact: "Higher CTR and quality score; clearer budget control",
+        impactValue: t30.spend * 0.1,
+        confidence: "Medium",
+        effort: "Half a day",
+        evidence: [
+          { label: "Ad groups", value: String(groups.size) },
+          { label: "Services found", value: String(all.filter((t) => t.name !== "general").length) },
+        ],
+      });
+    }
   }
 
   // --- 6. PMax leaning on brand demand.
@@ -763,6 +1118,52 @@ function clientRules(client: Client, list: Campaign[]): (Draft & { rule: string 
     });
   }
 
+  // Two search campaigns bidding on the same service compete with each other.
+  const brand = brandTokens(client.name);
+  const owners: { theme: string; label: string; c: Campaign; cost: number }[] = [];
+  for (const c of list.filter((c) => c.platform === "google" && c.channel === "Search" && c.status !== "Paused")) {
+    for (const t of themes(c.entities?.keywordStats ?? [], brand)) {
+      if (t.name !== "general" && t.cost >= 1000) owners.push({ theme: t.name, label: themeLabel(t), c, cost: t.cost });
+    }
+  }
+  const overlaps: Change[] = [];
+  const seen = new Set<string>();
+  for (const o of owners) {
+    if (seen.has(o.theme)) continue;
+    const same = owners.filter((p) => p.c.id !== o.c.id && (p.theme === o.theme || sameWord(p.theme, o.theme)));
+    if (!same.length) continue;
+    [o, ...same].forEach((p) => seen.add(p.theme));
+    const all = [o, ...same].sort((a, b) => b.cost - a.cost);
+    overlaps.push({
+      action: "Keep in one campaign",
+      item: `${o.label} keywords`,
+      from: all.map((p) => `"${p.c.name}" ${money(p.cost)}`).join(" · "),
+      to: `"${all[0].c.name}", add them as negatives in the others`,
+    });
+  }
+  if (overlaps.length) {
+    out.push({
+      rule: "overlap",
+      changes: overlaps,
+      category: "Structure",
+      severity: "medium",
+      title: `${overlaps.length} service${overlaps.length > 1 ? "s are" : " is"} bid on by more than one campaign`,
+      diagnosis: "The same service has keywords with spend in several search campaigns. Google picks one of them for each search, so budgets, bids and results get split unpredictably between them.",
+      why: "Overlapping campaigns make it impossible to tell which one is working, and smart bidding in each learns from half the data. One home per service keeps budgets and learning clean.",
+      actions: [
+        "Pick the campaign that should own each service (usually the one with the dedicated landing page).",
+        "Pause that service's keywords in the other campaigns, or add them there as exact-match negatives.",
+        "Recheck search terms after a week to confirm each service now shows in one place.",
+      ],
+      watch: "Each service's searches should appear in a single campaign within a week.",
+      impact: "Clearer budgets and faster bidding learning",
+      impactValue: owners.reduce((a, o) => a + o.cost, 0) * 0.05,
+      confidence: "Medium",
+      effort: "30 min",
+      evidence: [{ label: "Overlapping services", value: String(overlaps.length) }],
+    });
+  }
+
   // Shift budget from the weakest to the strongest sales campaign.
   const sales = list
     .filter((c) => c.objective === "sales" && !/Brand|Retargeting/i.test(c.name))
@@ -822,7 +1223,7 @@ export function buildRecommendations({ clients, campaigns }: { clients: Client[]
     if (c.status === "Paused") continue; // nothing to fix on a campaign that is switched off
     const client = clients.find((cl) => cl.id === c.clientId);
     if (!client) continue;
-    for (const r of campaignRules(c, client)) {
+    for (const r of campaignRules(c, client, campaigns.filter((p) => p.clientId === c.clientId && p.status !== "Paused"))) {
       const { rule, ...rest } = r;
       all.push({ ...rest, id: `${c.id}:${rule}`, clientId: c.clientId, campaignId: c.id, platform: c.platform, objective: c.objective });
     }
