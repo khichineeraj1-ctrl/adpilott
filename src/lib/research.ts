@@ -111,12 +111,18 @@ export interface TopicVocabulary {
 }
 
 export function topicVocabulary(texts: string[]): TopicVocabulary {
+  // Direct words are what the account sells: qualifiers and places ("near", "jaipur") are left out,
+  // so "Trips to Jaipur" never matches a Jaipur hospital. Cues are read from every word.
   const direct = new Set<string>();
-  for (const t of texts) for (const w of words(t)) if (w.length >= 3 && !/^\d+$/.test(w)) direct.add(stem(w));
+  const raw = new Set<string>();
+  for (const t of texts) {
+    for (const w of contentWords(t)) direct.add(w);
+    for (const w of words(t)) if (w.length >= 3) raw.add(stem(w));
+  }
   // Cues of four letters or more match as prefixes ("cardi" → "cardiologist"); shorter ones only whole ("car", not "care").
   const cued = (w: string, c: string) => w === c || (c.length >= 4 && w.startsWith(c));
   const implied = new Set<string>();
-  for (const [cues, topics] of TOPICS) if ([...direct].some((w) => cues.some((c) => cued(w, c)))) for (const t of topics) implied.add(stem(t));
+  for (const [cues, topics] of TOPICS) if ([...raw].some((w) => cues.some((c) => cued(w, c)))) for (const t of topics) implied.add(stem(t));
   return { direct: [...direct], implied: [...implied].filter((w) => !direct.has(w)) };
 }
 
@@ -127,7 +133,8 @@ const same = (a: string, b: string) => a === b || (Math.min(a.length, b.length) 
 export function matchSegments(names: string[], vocab: TopicVocabulary, limit = 6): string[] {
   const scored = names.flatMap((name) => {
     const ws = words(name).filter((w) => w.length >= 3 && !SEGMENT_STOP.has(w)).map(stem);
-    if (!ws.length) return [];
+    // Short single names are usually brands ("Mini", "Audi"), not topics.
+    if (!ws.length || ws.every((w) => w.length <= 4)) return [];
     let score = 0;
     for (const w of ws) score += vocab.direct.some((v) => same(v, w)) ? 1.1 : vocab.implied.some((v) => same(v, w)) ? 0.5 : 0;
     // Half-matches like "Health Insurance" for a clinic stay out.

@@ -631,6 +631,7 @@ export function mapAccount(account: GoogleAccount, reports: Reports, lastDay: st
       ...(c.entities?.keywordIdeas ?? []).slice(0, 50).map((i) => i.text),
     ]);
     client.audiences.inMarket = matchSegments(reports.inMarket, topicVocabulary(texts));
+    console.info(`In-market matches for ${account.id}: ${client.audiences.inMarket.join(" | ") || "none"} (from ${reports.inMarket.length} segments)`);
   }
   return { client, campaigns };
 }
